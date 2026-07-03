@@ -602,6 +602,7 @@ namespace Dreamine.MVVM.Generators
             /// <param name="targetMethod">대상 메서드 경로입니다.</param>
             /// <param name="bindTo">반환값을 대입할 프로퍼티 이름입니다.</param>
             /// <param name="commandPropertyName">생성할 커맨드 프로퍼티 이름입니다.</param>
+            /// <param name="canExecuteMethod">커맨드 실행 가능 여부를 확인할 메서드 이름입니다.</param>
             public CommandCandidateModel(
                 MethodDeclarationSyntax methodSyntax,
                 IMethodSymbol methodSymbol,
