@@ -4,10 +4,24 @@
 \details 현재 코드 기준의 패키지 목적, 설치 방법, 아키텍처 역할, 지원 Generator, 제약 사항, 사용 예제를 설명합니다.
 \author Dreamine
 \date 2026-04-20
-\version 1.0.11
+\version 1.0.13
 -->
 
 # Dreamine.MVVM.Generators
+
+[![CI](https://github.com/CodeMaru-Dreamine/Dreamine.MVVM.Generators/actions/workflows/ci.yml/badge.svg)](https://github.com/CodeMaru-Dreamine/Dreamine.MVVM.Generators/actions/workflows/ci.yml)
+[![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=CodeMaru-Dreamine_Dreamine.MVVM.Generators&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=CodeMaru-Dreamine_Dreamine.MVVM.Generators)
+[![Security Rating](https://sonarcloud.io/api/project_badges/measure?project=CodeMaru-Dreamine_Dreamine.MVVM.Generators&metric=security_rating)](https://sonarcloud.io/summary/new_code?id=CodeMaru-Dreamine_Dreamine.MVVM.Generators)
+[![Coverage](https://sonarcloud.io/api/project_badges/measure?project=CodeMaru-Dreamine_Dreamine.MVVM.Generators&metric=coverage)](https://sonarcloud.io/summary/new_code?id=CodeMaru-Dreamine_Dreamine.MVVM.Generators)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![.NET Standard](https://img.shields.io/badge/.NET%20Standard-2.0-512BD4)
+![Roslyn](https://img.shields.io/badge/Roslyn-Incremental%20Generators-512BD4)
+[![NuGet](https://img.shields.io/nuget/v/Dreamine.MVVM.Generators.svg)](https://www.nuget.org/packages/Dreamine.MVVM.Generators)
+[![NuGet Downloads](https://img.shields.io/nuget/dt/Dreamine.MVVM.Generators.svg)](https://www.nuget.org/packages/Dreamine.MVVM.Generators)
+[![Docs](https://img.shields.io/badge/Docs-dreamine.kr-38BDF8)](https://dreamine.kr)
+[![Guide](https://img.shields.io/badge/Guide-dreamine.kr-38BDF8)](https://dreamine.kr)
+[![Playground](https://img.shields.io/badge/Playground-dreamine.kr-7C3AED)](https://dreamine.kr)
+[![Book](https://img.shields.io/badge/Book-Practical%20MVVM%20Architecture-black)](https://dreamine.kr)
 
 **Dreamine.MVVM.Generators**는 Dreamine MVVM 생태계에서 사용하는 **Roslyn 증분 소스 제너레이터 패키지**입니다.
 

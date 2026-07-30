@@ -60,4 +60,10 @@
 		<AdditionalFiles Include="AnalyzerReleases.Unshipped.md" />
 	</ItemGroup>
 
+	<ItemGroup>
+		<Compile Remove="tests\**\*.cs" />
+		<EmbeddedResource Remove="tests\**\*" />
+		<None Remove="tests\**\*" />
+	</ItemGroup>
+
 </Project>
