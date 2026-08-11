@@ -18,6 +18,12 @@ namespace Dreamine.MVVM.Generators
     public sealed class DreamineCommandSourceGenerator : IIncrementalGenerator
     {
         private const string DreamineCommandAttributeMetadataName = "Dreamine.MVVM.Attributes.DreamineCommandAttribute";
+        private const string MemberBlockOpen = "    {";
+        private const string MemberBlockClose = "    }";
+        private const string BodyBlockOpen = "        {";
+        private const string BodyBlockClose = "        }";
+        private const string NestedBlockOpen = "            {";
+        private const string NestedBlockClose = "            }";
 
         private static readonly DiagnosticDescriptor MethodMustBePartialDescriptor = new(
             id: "DMCMD001",
@@ -35,10 +41,10 @@ namespace Dreamine.MVVM.Generators
             defaultSeverity: DiagnosticSeverity.Error,
             isEnabledByDefault: true);
 
-        private static readonly DiagnosticDescriptor MethodMustBeParameterlessVoidDescriptor = new(
+        private static readonly DiagnosticDescriptor MethodMustBeSupportedParameterlessDescriptor = new(
             id: "DMCMD003",
-            title: "DreamineCommand method must be parameterless void",
-            messageFormat: "Method '{0}' marked with [DreamineCommand] must be a parameterless void method",
+            title: "DreamineCommand method must use a supported parameterless signature",
+            messageFormat: "Method '{0}' marked with [DreamineCommand] must be a parameterless void, Task, or ValueTask method",
             category: "Dreamine.MVVM.Generators",
             defaultSeverity: DiagnosticSeverity.Error,
             isEnabledByDefault: true);
@@ -57,6 +63,14 @@ namespace Dreamine.MVVM.Generators
             messageFormat: "CanExecute method '{0}' specified on [DreamineCommand] was not found in type '{1}'. The method must be a parameterless bool method.",
             category: "Dreamine.MVVM.Generators",
             defaultSeverity: DiagnosticSeverity.Warning,
+            isEnabledByDefault: true);
+
+        private static readonly DiagnosticDescriptor GeneratedSupportMemberConflictDescriptor = new(
+            id: "DMCMD006",
+            title: "Generated command support member conflicts with another member",
+            messageFormat: "Generated command support member '{0}' conflicts with another member in type '{1}'",
+            category: "Dreamine.MVVM.Generators",
+            defaultSeverity: DiagnosticSeverity.Error,
             isEnabledByDefault: true);
 
         /// <summary>
@@ -152,7 +166,7 @@ namespace Dreamine.MVVM.Generators
 
             foreach (CommandCandidateModel candidate in candidates)
             {
-                List<Diagnostic> diagnostics = ValidateCandidate(candidate);
+                List<Diagnostic> diagnostics = ValidateCandidate(candidate, candidates);
                 foreach (Diagnostic diagnostic in diagnostics)
                 {
                     context.ReportDiagnostic(diagnostic);
@@ -174,8 +188,11 @@ namespace Dreamine.MVVM.Generators
         /// 후보의 유효성을 검증합니다.
         /// </summary>
         /// <param name="candidate">검사할 후보입니다.</param>
+        /// <param name="allCandidates">같은 compilation에서 수집된 전체 후보입니다.</param>
         /// <returns>발견된 진단 목록입니다.</returns>
-        private static List<Diagnostic> ValidateCandidate(CommandCandidateModel candidate)
+        private static List<Diagnostic> ValidateCandidate(
+            CommandCandidateModel candidate,
+            ImmutableArray<CommandCandidateModel> allCandidates)
         {
             List<Diagnostic> diagnostics = new List<Diagnostic>();
 
@@ -197,10 +214,10 @@ namespace Dreamine.MVVM.Generators
                     candidate.MethodSymbol.ContainingType.ToDisplayString()));
             }
 
-            if (!IsParameterlessVoidMethod(candidate.MethodSymbol))
+            if (!IsSupportedParameterlessMethod(candidate.MethodSymbol))
             {
                 diagnostics.Add(Diagnostic.Create(
-                    MethodMustBeParameterlessVoidDescriptor,
+                    MethodMustBeSupportedParameterlessDescriptor,
                     candidate.MethodSyntax.Identifier.GetLocation(),
                     candidate.MethodSymbol.ToDisplayString()));
             }
@@ -214,6 +231,8 @@ namespace Dreamine.MVVM.Generators
                     candidate.MethodSymbol.ContainingType.ToDisplayString()));
             }
 
+            ValidateGeneratedMemberClaims(candidate, allCandidates, diagnostics);
+
             if (!string.IsNullOrWhiteSpace(candidate.CanExecuteMethod) &&
                 !HasValidCanExecuteMethod(candidate.MethodSymbol.ContainingType, candidate.CanExecuteMethod!))
             {
@@ -225,6 +244,95 @@ namespace Dreamine.MVVM.Generators
             }
 
             return diagnostics;
+        }
+
+        /// <summary>
+        /// 후보가 생성하는 멤버와 기존/다른 생성 후보 사이의 이름 충돌을 검증합니다.
+        /// </summary>
+        /// <param name="candidate">검사할 command 후보입니다.</param>
+        /// <param name="allCandidates">같은 compilation에서 수집된 전체 후보입니다.</param>
+        /// <param name="diagnostics">발견된 진단을 추가할 목록입니다.</param>
+        private static void ValidateGeneratedMemberClaims(
+            CommandCandidateModel candidate,
+            ImmutableArray<CommandCandidateModel> allCandidates,
+            ICollection<Diagnostic> diagnostics)
+        {
+            IReadOnlyList<GeneratedMemberClaim> generatedClaims = GetGeneratedMemberClaims(candidate);
+            foreach (IGrouping<string, GeneratedMemberClaim> claimGroup in generatedClaims
+                .GroupBy(claim => claim.Name, StringComparer.Ordinal))
+            {
+                string generatedName = claimGroup.Key;
+                bool isOnlyCommandProperty = claimGroup.All(claim => claim.IsCommandProperty);
+
+                if (!isOnlyCommandProperty &&
+                    HasConflictingMember(candidate.MethodSymbol.ContainingType, generatedName))
+                {
+                    diagnostics.Add(Diagnostic.Create(
+                        GeneratedSupportMemberConflictDescriptor,
+                        candidate.MethodSyntax.Identifier.GetLocation(),
+                        generatedName,
+                        candidate.MethodSymbol.ContainingType.ToDisplayString()));
+                }
+
+                List<GeneratedMemberClaim> competingClaims = allCandidates
+                    .Where(other => !ReferenceEquals(other, candidate) &&
+                        SymbolEqualityComparer.Default.Equals(
+                            other.MethodSymbol.ContainingType,
+                            candidate.MethodSymbol.ContainingType))
+                    .SelectMany(GetGeneratedMemberClaims)
+                    .Where(claim => string.Equals(claim.Name, generatedName, StringComparison.Ordinal))
+                    .ToList();
+
+                if (competingClaims.Count == 0)
+                {
+                    continue;
+                }
+
+                DiagnosticDescriptor descriptor = isOnlyCommandProperty &&
+                    competingClaims.All(claim => claim.IsCommandProperty)
+                    ? CommandNameConflictDescriptor
+                    : GeneratedSupportMemberConflictDescriptor;
+                diagnostics.Add(Diagnostic.Create(
+                    descriptor,
+                    candidate.MethodSyntax.Identifier.GetLocation(),
+                    generatedName,
+                    candidate.MethodSymbol.ContainingType.ToDisplayString()));
+            }
+        }
+
+        /// <summary>
+        /// 후보 하나가 생성할 owner-level 멤버 이름을 반환합니다.
+        /// </summary>
+        /// <param name="candidate">검사할 command 후보입니다.</param>
+        /// <returns>command property와 지원 멤버 이름 목록입니다.</returns>
+        private static IReadOnlyList<GeneratedMemberClaim> GetGeneratedMemberClaims(
+            CommandCandidateModel candidate)
+        {
+            string commandPropertyName = candidate.CommandPropertyName;
+            List<GeneratedMemberClaim> claims = new List<GeneratedMemberClaim>
+            {
+                new GeneratedMemberClaim(commandPropertyName, isCommandProperty: true),
+                new GeneratedMemberClaim("_" + ToCamel(commandPropertyName), isCommandProperty: false),
+                new GeneratedMemberClaim(
+                    "__DreamineGeneratedCommand_" + candidate.MethodSymbol.Name,
+                    isCommandProperty: false),
+                new GeneratedMemberClaim(
+                    "Notify" + commandPropertyName + "CanExecuteChanged",
+                    isCommandProperty: false)
+            };
+
+            CommandReturnKind returnKind = GetCommandReturnKind(candidate.MethodSymbol);
+            if (returnKind is CommandReturnKind.Task or CommandReturnKind.ValueTask)
+            {
+                claims.Add(new GeneratedMemberClaim(
+                    commandPropertyName + "LastException",
+                    isCommandProperty: false));
+                claims.Add(new GeneratedMemberClaim(
+                    commandPropertyName + "ExecutionFailed",
+                    isCommandProperty: false));
+            }
+
+            return claims;
         }
 
         /// <summary>
@@ -257,15 +365,41 @@ namespace Dreamine.MVVM.Generators
         }
 
         /// <summary>
-        /// 메서드가 parameterless void 형식인지 확인합니다.
+        /// 메서드가 지원되는 parameterless command 형식인지 확인합니다.
         /// </summary>
         /// <param name="methodSymbol">검사할 메서드 심볼입니다.</param>
         /// <returns>조건을 만족하면 <see langword="true"/>이고, 아니면 <see langword="false"/>입니다.</returns>
-        private static bool IsParameterlessVoidMethod(IMethodSymbol methodSymbol)
+        private static bool IsSupportedParameterlessMethod(IMethodSymbol methodSymbol)
         {
             return methodSymbol.Parameters.Length == 0 &&
-                   methodSymbol.ReturnsVoid &&
+                   GetCommandReturnKind(methodSymbol) != CommandReturnKind.Unsupported &&
                    !methodSymbol.IsGenericMethod;
+        }
+
+        /// <summary>
+        /// command 메서드의 반환 종류를 확인합니다.
+        /// </summary>
+        /// <param name="methodSymbol">검사할 메서드 심볼입니다.</param>
+        /// <returns>지원되는 반환 종류 또는 <see cref="CommandReturnKind.Unsupported"/>입니다.</returns>
+        private static CommandReturnKind GetCommandReturnKind(IMethodSymbol methodSymbol)
+        {
+            if (methodSymbol.ReturnsVoid)
+            {
+                return CommandReturnKind.Void;
+            }
+
+            string returnTypeName = methodSymbol.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            if (string.Equals(returnTypeName, "global::System.Threading.Tasks.Task", StringComparison.Ordinal))
+            {
+                return CommandReturnKind.Task;
+            }
+
+            if (string.Equals(returnTypeName, "global::System.Threading.Tasks.ValueTask", StringComparison.Ordinal))
+            {
+                return CommandReturnKind.ValueTask;
+            }
+
+            return CommandReturnKind.Unsupported;
         }
 
         /// <summary>
@@ -335,6 +469,8 @@ namespace Dreamine.MVVM.Generators
             List<INamedTypeSymbol> typeChain = GetContainingTypeChain(candidate.MethodSymbol.ContainingType);
             string commandFieldName = "_" + ToCamel(candidate.CommandPropertyName);
             string helperTypeName = "__DreamineGeneratedCommand_" + candidate.MethodSymbol.Name;
+            CommandReturnKind returnKind = GetCommandReturnKind(candidate.MethodSymbol);
+            bool isAsyncCommand = returnKind is CommandReturnKind.Task or CommandReturnKind.ValueTask;
             bool hasTargetMethod = !string.IsNullOrWhiteSpace(candidate.TargetMethod);
             string? normalizedInvocation = hasTargetMethod
                 ? NormalizeInvocation(candidate.TargetMethod!)
@@ -345,6 +481,10 @@ namespace Dreamine.MVVM.Generators
             builder.AppendLine("#nullable enable");
             builder.AppendLine("using System;");
             builder.AppendLine("using System.Windows.Input;");
+            if (isAsyncCommand)
+            {
+                builder.AppendLine("using System.Threading.Tasks;");
+            }
             builder.AppendLine();
 
             if (!string.IsNullOrWhiteSpace(namespaceName))
@@ -367,10 +507,35 @@ namespace Dreamine.MVVM.Generators
             builder.AppendLine(memberIndent + "/// </summary>");
             builder.AppendLine(memberIndent + "private ICommand? " + commandFieldName + ";");
             string ctorArgs = !string.IsNullOrWhiteSpace(candidate.CanExecuteMethod)
-                ? candidate.MethodSymbol.Name + ", " + candidate.CanExecuteMethod
-                : candidate.MethodSymbol.Name;
+                ? BuildExecuteArgument(candidate.MethodSymbol.Name, returnKind) + ", " + candidate.CanExecuteMethod
+                : BuildExecuteArgument(candidate.MethodSymbol.Name, returnKind);
             builder.AppendLine(memberIndent + "public ICommand " + candidate.CommandPropertyName + " => " + commandFieldName + " ??= new " + helperTypeName + "(" + ctorArgs + ");");
+            builder.AppendLine(memberIndent + "public void Notify" + candidate.CommandPropertyName + "CanExecuteChanged()");
+            builder.AppendLine(memberIndent + "{");
+            builder.AppendLine(memberIndent + "    if (" + commandFieldName + " is " + helperTypeName + " command)");
+            builder.AppendLine(memberIndent + MemberBlockOpen);
+            builder.AppendLine(memberIndent + "        command.RaiseCanExecuteChanged();");
+            builder.AppendLine(memberIndent + MemberBlockClose);
+            builder.AppendLine(memberIndent + "}");
             builder.AppendLine();
+
+            if (isAsyncCommand)
+            {
+                builder.AppendLine(memberIndent + "public Exception? " + candidate.CommandPropertyName + "LastException =>");
+                builder.AppendLine(memberIndent + "    " + commandFieldName + " is " + helperTypeName + " command ? command.LastException : null;");
+                builder.AppendLine(memberIndent + "public event EventHandler<Exception>? " + candidate.CommandPropertyName + "ExecutionFailed");
+                builder.AppendLine(memberIndent + "{");
+                builder.AppendLine(memberIndent + "    add => ((" + helperTypeName + ")" + candidate.CommandPropertyName + ").ExecutionFailed += value;");
+                builder.AppendLine(memberIndent + "    remove");
+                builder.AppendLine(memberIndent + MemberBlockOpen);
+                builder.AppendLine(memberIndent + "        if (" + commandFieldName + " is " + helperTypeName + " command)");
+                builder.AppendLine(memberIndent + BodyBlockOpen);
+                builder.AppendLine(memberIndent + "            command.ExecutionFailed -= value;");
+                builder.AppendLine(memberIndent + BodyBlockClose);
+                builder.AppendLine(memberIndent + MemberBlockClose);
+                builder.AppendLine(memberIndent + "}");
+                builder.AppendLine();
+            }
 
             bool hasBody = candidate.MethodSyntax.Body is not null || candidate.MethodSyntax.ExpressionBody is not null;
             if (hasTargetMethod && !hasBody)
@@ -378,7 +543,11 @@ namespace Dreamine.MVVM.Generators
                 builder.AppendLine(memberIndent + GetMethodSignatureWithoutAttributes(candidate.MethodSyntax));
                 builder.AppendLine(memberIndent + "{");
 
-                if (!string.IsNullOrWhiteSpace(candidate.BindTo))
+                if (isAsyncCommand)
+                {
+                    builder.AppendLine(memberIndent + "    return " + normalizedInvocation + ";");
+                }
+                else if (!string.IsNullOrWhiteSpace(candidate.BindTo))
                 {
                     builder.AppendLine(memberIndent + "    var __result = " + normalizedInvocation + ";");
                     builder.AppendLine(memberIndent + "    " + candidate.BindTo + " = __result;");
@@ -396,27 +565,57 @@ namespace Dreamine.MVVM.Generators
 
             builder.AppendLine(memberIndent + "private sealed class " + helperTypeName + " : ICommand");
             builder.AppendLine(memberIndent + "{");
-            builder.AppendLine(memberIndent + "    private readonly Action _execute;");
+            builder.AppendLine(memberIndent + (isAsyncCommand
+                ? "    private readonly Func<global::System.Threading.Tasks.Task> _execute;"
+                : "    private readonly Action _execute;"));
+            if (isAsyncCommand)
+            {
+                builder.AppendLine(memberIndent + "    private int _isExecuting;");
+                builder.AppendLine(memberIndent + "    private Exception? _lastException;");
+            }
             if (hasCanExecute)
             {
                 builder.AppendLine(memberIndent + "    private readonly Func<bool> _canExecute;");
-                builder.AppendLine(memberIndent + "    public " + helperTypeName + "(Action execute, Func<bool> canExecute)");
-                builder.AppendLine(memberIndent + "    {");
+                builder.AppendLine(memberIndent + "    public " + helperTypeName + "(" +
+                    (isAsyncCommand ? "Func<global::System.Threading.Tasks.Task>" : "Action") +
+                    " execute, Func<bool> canExecute)");
+                builder.AppendLine(memberIndent + MemberBlockOpen);
                 builder.AppendLine(memberIndent + "        _execute = execute ?? throw new ArgumentNullException(nameof(execute));");
                 builder.AppendLine(memberIndent + "        _canExecute = canExecute ?? throw new ArgumentNullException(nameof(canExecute));");
-                builder.AppendLine(memberIndent + "    }");
+                builder.AppendLine(memberIndent + MemberBlockClose);
             }
             else
             {
-                builder.AppendLine(memberIndent + "    public " + helperTypeName + "(Action execute)");
-                builder.AppendLine(memberIndent + "    {");
+                builder.AppendLine(memberIndent + "    public " + helperTypeName + "(" +
+                    (isAsyncCommand ? "Func<global::System.Threading.Tasks.Task>" : "Action") + " execute)");
+                builder.AppendLine(memberIndent + MemberBlockOpen);
                 builder.AppendLine(memberIndent + "        _execute = execute ?? throw new ArgumentNullException(nameof(execute));");
-                builder.AppendLine(memberIndent + "    }");
+                builder.AppendLine(memberIndent + MemberBlockClose);
             }
 
             builder.AppendLine(memberIndent + "    public event EventHandler? CanExecuteChanged;");
-            builder.AppendLine(memberIndent + "    public void RaiseCanExecuteChanged() => CanExecuteChanged?.Invoke(this, EventArgs.Empty);");
-            if (hasCanExecute)
+            if (isAsyncCommand)
+            {
+                builder.AppendLine(memberIndent + "    public event EventHandler<Exception>? ExecutionFailed;");
+                builder.AppendLine(memberIndent + "    public Exception? LastException => _lastException;");
+                AppendSafeEventDispatchMethod(
+                    builder,
+                    memberIndent,
+                    SafeEventDispatchKind.CanExecuteChanged);
+            }
+            else
+            {
+                builder.AppendLine(memberIndent + "    public void RaiseCanExecuteChanged() => CanExecuteChanged?.Invoke(this, EventArgs.Empty);");
+            }
+            if (isAsyncCommand && hasCanExecute)
+            {
+                builder.AppendLine(memberIndent + "    public bool CanExecute(object? parameter) => global::System.Threading.Volatile.Read(ref _isExecuting) == 0 && _canExecute();");
+            }
+            else if (isAsyncCommand)
+            {
+                builder.AppendLine(memberIndent + "    public bool CanExecute(object? parameter) => global::System.Threading.Volatile.Read(ref _isExecuting) == 0;");
+            }
+            else if (hasCanExecute)
             {
                 builder.AppendLine(memberIndent + "    public bool CanExecute(object? parameter) => _canExecute();");
             }
@@ -425,7 +624,40 @@ namespace Dreamine.MVVM.Generators
                 builder.AppendLine(memberIndent + "    public bool CanExecute(object? parameter) => true;");
             }
 
-            builder.AppendLine(memberIndent + "    public void Execute(object? parameter) => _execute();");
+            if (!isAsyncCommand)
+            {
+                builder.AppendLine(memberIndent + "    public void Execute(object? parameter) => _execute();");
+            }
+            else
+            {
+                builder.AppendLine(memberIndent + "    public async void Execute(object? parameter)");
+                builder.AppendLine(memberIndent + MemberBlockOpen);
+                builder.AppendLine(memberIndent + "        if (global::System.Threading.Interlocked.CompareExchange(ref _isExecuting, 1, 0) != 0)");
+                builder.AppendLine(memberIndent + BodyBlockOpen);
+                builder.AppendLine(memberIndent + "            return;");
+                builder.AppendLine(memberIndent + BodyBlockClose);
+                builder.AppendLine();
+                builder.AppendLine(memberIndent + "        try");
+                builder.AppendLine(memberIndent + BodyBlockOpen);
+                builder.AppendLine(memberIndent + "            RaiseCanExecuteChanged();");
+                builder.AppendLine(memberIndent + "            await _execute().ConfigureAwait(true);");
+                builder.AppendLine(memberIndent + BodyBlockClose);
+                builder.AppendLine(memberIndent + "        catch (Exception exception)");
+                builder.AppendLine(memberIndent + BodyBlockOpen);
+                builder.AppendLine(memberIndent + "            ReportExecutionFailure(exception);");
+                builder.AppendLine(memberIndent + BodyBlockClose);
+                builder.AppendLine(memberIndent + "        finally");
+                builder.AppendLine(memberIndent + BodyBlockOpen);
+                builder.AppendLine(memberIndent + "            global::System.Threading.Interlocked.Exchange(ref _isExecuting, 0);");
+                builder.AppendLine(memberIndent + "            RaiseCanExecuteChanged();");
+                builder.AppendLine(memberIndent + BodyBlockClose);
+                builder.AppendLine(memberIndent + MemberBlockClose);
+                builder.AppendLine();
+                AppendSafeEventDispatchMethod(
+                    builder,
+                    memberIndent,
+                    SafeEventDispatchKind.ExecutionFailed);
+            }
             builder.AppendLine(memberIndent + "}");
             builder.AppendLine();
 
@@ -441,6 +673,76 @@ namespace Dreamine.MVVM.Generators
             }
 
             return builder.ToString();
+        }
+
+        /// <summary>
+        /// 생성 코드에 구독자 예외를 격리하는 event dispatch 메서드를 추가합니다.
+        /// </summary>
+        /// <param name="builder">생성 소스 builder입니다.</param>
+        /// <param name="memberIndent">소유 타입 멤버의 기본 들여쓰기입니다.</param>
+        /// <param name="dispatchKind">생성할 event dispatch 종류입니다.</param>
+        private static void AppendSafeEventDispatchMethod(
+            StringBuilder builder,
+            string memberIndent,
+            SafeEventDispatchKind dispatchKind)
+        {
+            bool isExecutionFailure = dispatchKind == SafeEventDispatchKind.ExecutionFailed;
+            string methodDeclaration = isExecutionFailure
+                ? "    private void ReportExecutionFailure(Exception exception)"
+                : "    public void RaiseCanExecuteChanged()";
+            string? preamble = isExecutionFailure ? "_lastException = exception;" : null;
+            string eventExpression = isExecutionFailure ? "ExecutionFailed" : "CanExecuteChanged";
+            string? noSubscriberStatement = isExecutionFailure
+                ? "global::System.Diagnostics.Debug.WriteLine($\"[DreamineCommand] Unhandled asynchronous command exception: {exception}\");"
+                : null;
+            string handlerType = isExecutionFailure ? "EventHandler<Exception>" : "EventHandler";
+            string invocation = isExecutionFailure ? "handler(this, exception);" : "handler(this, EventArgs.Empty);";
+            string catchVariable = isExecutionFailure ? "callbackException" : "exception";
+            string catchStatement = isExecutionFailure
+                ? "global::System.Diagnostics.Debug.WriteLine($\"[DreamineCommand] ExecutionFailed subscriber threw: {callbackException}\");"
+                : "ReportExecutionFailure(exception);";
+
+            builder.AppendLine(memberIndent + methodDeclaration);
+            builder.AppendLine(memberIndent + MemberBlockOpen);
+            if (!string.IsNullOrEmpty(preamble))
+            {
+                builder.AppendLine(memberIndent + "        " + preamble);
+            }
+            builder.AppendLine(memberIndent + "        var handlers = " + eventExpression + ";");
+            builder.AppendLine(memberIndent + "        if (handlers is null)");
+            builder.AppendLine(memberIndent + BodyBlockOpen);
+            if (!string.IsNullOrEmpty(noSubscriberStatement))
+            {
+                builder.AppendLine(memberIndent + "            " + noSubscriberStatement);
+            }
+            builder.AppendLine(memberIndent + "            return;");
+            builder.AppendLine(memberIndent + BodyBlockClose);
+            builder.AppendLine();
+            builder.AppendLine(memberIndent + "        foreach (" + handlerType + " handler in handlers.GetInvocationList())");
+            builder.AppendLine(memberIndent + BodyBlockOpen);
+            builder.AppendLine(memberIndent + "            try");
+            builder.AppendLine(memberIndent + NestedBlockOpen);
+            builder.AppendLine(memberIndent + "                " + invocation);
+            builder.AppendLine(memberIndent + NestedBlockClose);
+            builder.AppendLine(memberIndent + "            catch (Exception " + catchVariable + ")");
+            builder.AppendLine(memberIndent + NestedBlockOpen);
+            builder.AppendLine(memberIndent + "                " + catchStatement);
+            builder.AppendLine(memberIndent + NestedBlockClose);
+            builder.AppendLine(memberIndent + BodyBlockClose);
+            builder.AppendLine(memberIndent + MemberBlockClose);
+        }
+
+        /// <summary>
+        /// command 반환 종류에 맞는 실행 delegate 식을 만듭니다.
+        /// </summary>
+        /// <param name="methodName">command 메서드 이름입니다.</param>
+        /// <param name="returnKind">command 메서드 반환 종류입니다.</param>
+        /// <returns>생성자에 전달할 실행 delegate 식입니다.</returns>
+        private static string BuildExecuteArgument(string methodName, CommandReturnKind returnKind)
+        {
+            return returnKind == CommandReturnKind.ValueTask
+                ? "() => " + methodName + "().AsTask()"
+                : methodName;
         }
 
         /// <summary>
@@ -587,6 +889,53 @@ namespace Dreamine.MVVM.Generators
             }
 
             return char.ToLowerInvariant(name[0]) + name.Substring(1);
+        }
+
+        /// <summary>
+        /// command 메서드가 사용하는 반환 종류입니다.
+        /// </summary>
+        private enum CommandReturnKind
+        {
+            Unsupported,
+            Void,
+            Task,
+            ValueTask
+        }
+
+        /// <summary>
+        /// 생성할 안전한 event dispatch 메서드 종류입니다.
+        /// </summary>
+        private enum SafeEventDispatchKind
+        {
+            CanExecuteChanged,
+            ExecutionFailed
+        }
+
+        /// <summary>
+        /// 생성기가 소유할 멤버 이름과 command property 여부를 나타냅니다.
+        /// </summary>
+        private readonly struct GeneratedMemberClaim
+        {
+            /// <summary>
+            /// <see cref="GeneratedMemberClaim"/> 구조체의 새 인스턴스를 초기화합니다.
+            /// </summary>
+            /// <param name="name">생성될 멤버 이름입니다.</param>
+            /// <param name="isCommandProperty">command property이면 <see langword="true"/>입니다.</param>
+            public GeneratedMemberClaim(string name, bool isCommandProperty)
+            {
+                Name = name;
+                IsCommandProperty = isCommandProperty;
+            }
+
+            /// <summary>
+            /// 생성될 멤버 이름을 가져옵니다.
+            /// </summary>
+            public string Name { get; }
+
+            /// <summary>
+            /// command property 여부를 가져옵니다.
+            /// </summary>
+            public bool IsCommandProperty { get; }
         }
 
         /// <summary>
