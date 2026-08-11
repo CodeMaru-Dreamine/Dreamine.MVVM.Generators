@@ -18,6 +18,12 @@ namespace Dreamine.MVVM.Generators
     public sealed class DreamineCommandSourceGenerator : IIncrementalGenerator
     {
         private const string DreamineCommandAttributeMetadataName = "Dreamine.MVVM.Attributes.DreamineCommandAttribute";
+        private const string MemberBlockOpen = "    {";
+        private const string MemberBlockClose = "    }";
+        private const string BodyBlockOpen = "        {";
+        private const string BodyBlockClose = "        }";
+        private const string NestedBlockOpen = "            {";
+        private const string NestedBlockClose = "            }";
 
         private static readonly DiagnosticDescriptor MethodMustBePartialDescriptor = new(
             id: "DMCMD001",
@@ -225,6 +231,32 @@ namespace Dreamine.MVVM.Generators
                     candidate.MethodSymbol.ContainingType.ToDisplayString()));
             }
 
+            ValidateGeneratedMemberClaims(candidate, allCandidates, diagnostics);
+
+            if (!string.IsNullOrWhiteSpace(candidate.CanExecuteMethod) &&
+                !HasValidCanExecuteMethod(candidate.MethodSymbol.ContainingType, candidate.CanExecuteMethod!))
+            {
+                diagnostics.Add(Diagnostic.Create(
+                    CanExecuteMethodNotFoundDescriptor,
+                    candidate.MethodSyntax.Identifier.GetLocation(),
+                    candidate.CanExecuteMethod,
+                    candidate.MethodSymbol.ContainingType.ToDisplayString()));
+            }
+
+            return diagnostics;
+        }
+
+        /// <summary>
+        /// 후보가 생성하는 멤버와 기존/다른 생성 후보 사이의 이름 충돌을 검증합니다.
+        /// </summary>
+        /// <param name="candidate">검사할 command 후보입니다.</param>
+        /// <param name="allCandidates">같은 compilation에서 수집된 전체 후보입니다.</param>
+        /// <param name="diagnostics">발견된 진단을 추가할 목록입니다.</param>
+        private static void ValidateGeneratedMemberClaims(
+            CommandCandidateModel candidate,
+            ImmutableArray<CommandCandidateModel> allCandidates,
+            ICollection<Diagnostic> diagnostics)
+        {
             IReadOnlyList<GeneratedMemberClaim> generatedClaims = GetGeneratedMemberClaims(candidate);
             foreach (IGrouping<string, GeneratedMemberClaim> claimGroup in generatedClaims
                 .GroupBy(claim => claim.Name, StringComparer.Ordinal))
@@ -266,18 +298,6 @@ namespace Dreamine.MVVM.Generators
                     generatedName,
                     candidate.MethodSymbol.ContainingType.ToDisplayString()));
             }
-
-            if (!string.IsNullOrWhiteSpace(candidate.CanExecuteMethod) &&
-                !HasValidCanExecuteMethod(candidate.MethodSymbol.ContainingType, candidate.CanExecuteMethod!))
-            {
-                diagnostics.Add(Diagnostic.Create(
-                    CanExecuteMethodNotFoundDescriptor,
-                    candidate.MethodSyntax.Identifier.GetLocation(),
-                    candidate.CanExecuteMethod,
-                    candidate.MethodSymbol.ContainingType.ToDisplayString()));
-            }
-
-            return diagnostics;
         }
 
         /// <summary>
@@ -493,9 +513,9 @@ namespace Dreamine.MVVM.Generators
             builder.AppendLine(memberIndent + "public void Notify" + candidate.CommandPropertyName + "CanExecuteChanged()");
             builder.AppendLine(memberIndent + "{");
             builder.AppendLine(memberIndent + "    if (" + commandFieldName + " is " + helperTypeName + " command)");
-            builder.AppendLine(memberIndent + "    {");
+            builder.AppendLine(memberIndent + MemberBlockOpen);
             builder.AppendLine(memberIndent + "        command.RaiseCanExecuteChanged();");
-            builder.AppendLine(memberIndent + "    }");
+            builder.AppendLine(memberIndent + MemberBlockClose);
             builder.AppendLine(memberIndent + "}");
             builder.AppendLine();
 
@@ -507,12 +527,12 @@ namespace Dreamine.MVVM.Generators
                 builder.AppendLine(memberIndent + "{");
                 builder.AppendLine(memberIndent + "    add => ((" + helperTypeName + ")" + candidate.CommandPropertyName + ").ExecutionFailed += value;");
                 builder.AppendLine(memberIndent + "    remove");
-                builder.AppendLine(memberIndent + "    {");
+                builder.AppendLine(memberIndent + MemberBlockOpen);
                 builder.AppendLine(memberIndent + "        if (" + commandFieldName + " is " + helperTypeName + " command)");
-                builder.AppendLine(memberIndent + "        {");
+                builder.AppendLine(memberIndent + BodyBlockOpen);
                 builder.AppendLine(memberIndent + "            command.ExecutionFailed -= value;");
-                builder.AppendLine(memberIndent + "        }");
-                builder.AppendLine(memberIndent + "    }");
+                builder.AppendLine(memberIndent + BodyBlockClose);
+                builder.AppendLine(memberIndent + MemberBlockClose);
                 builder.AppendLine(memberIndent + "}");
                 builder.AppendLine();
             }
@@ -559,18 +579,18 @@ namespace Dreamine.MVVM.Generators
                 builder.AppendLine(memberIndent + "    public " + helperTypeName + "(" +
                     (isAsyncCommand ? "Func<global::System.Threading.Tasks.Task>" : "Action") +
                     " execute, Func<bool> canExecute)");
-                builder.AppendLine(memberIndent + "    {");
+                builder.AppendLine(memberIndent + MemberBlockOpen);
                 builder.AppendLine(memberIndent + "        _execute = execute ?? throw new ArgumentNullException(nameof(execute));");
                 builder.AppendLine(memberIndent + "        _canExecute = canExecute ?? throw new ArgumentNullException(nameof(canExecute));");
-                builder.AppendLine(memberIndent + "    }");
+                builder.AppendLine(memberIndent + MemberBlockClose);
             }
             else
             {
                 builder.AppendLine(memberIndent + "    public " + helperTypeName + "(" +
                     (isAsyncCommand ? "Func<global::System.Threading.Tasks.Task>" : "Action") + " execute)");
-                builder.AppendLine(memberIndent + "    {");
+                builder.AppendLine(memberIndent + MemberBlockOpen);
                 builder.AppendLine(memberIndent + "        _execute = execute ?? throw new ArgumentNullException(nameof(execute));");
-                builder.AppendLine(memberIndent + "    }");
+                builder.AppendLine(memberIndent + MemberBlockClose);
             }
 
             builder.AppendLine(memberIndent + "    public event EventHandler? CanExecuteChanged;");
@@ -578,26 +598,10 @@ namespace Dreamine.MVVM.Generators
             {
                 builder.AppendLine(memberIndent + "    public event EventHandler<Exception>? ExecutionFailed;");
                 builder.AppendLine(memberIndent + "    public Exception? LastException => _lastException;");
-                builder.AppendLine(memberIndent + "    public void RaiseCanExecuteChanged()");
-                builder.AppendLine(memberIndent + "    {");
-                builder.AppendLine(memberIndent + "        var handlers = CanExecuteChanged;");
-                builder.AppendLine(memberIndent + "        if (handlers is null)");
-                builder.AppendLine(memberIndent + "        {");
-                builder.AppendLine(memberIndent + "            return;");
-                builder.AppendLine(memberIndent + "        }");
-                builder.AppendLine();
-                builder.AppendLine(memberIndent + "        foreach (EventHandler handler in handlers.GetInvocationList())");
-                builder.AppendLine(memberIndent + "        {");
-                builder.AppendLine(memberIndent + "            try");
-                builder.AppendLine(memberIndent + "            {");
-                builder.AppendLine(memberIndent + "                handler(this, EventArgs.Empty);");
-                builder.AppendLine(memberIndent + "            }");
-                builder.AppendLine(memberIndent + "            catch (Exception exception)");
-                builder.AppendLine(memberIndent + "            {");
-                builder.AppendLine(memberIndent + "                ReportExecutionFailure(exception);");
-                builder.AppendLine(memberIndent + "            }");
-                builder.AppendLine(memberIndent + "        }");
-                builder.AppendLine(memberIndent + "    }");
+                AppendSafeEventDispatchMethod(
+                    builder,
+                    memberIndent,
+                    SafeEventDispatchKind.CanExecuteChanged);
             }
             else
             {
@@ -620,57 +624,39 @@ namespace Dreamine.MVVM.Generators
                 builder.AppendLine(memberIndent + "    public bool CanExecute(object? parameter) => true;");
             }
 
-            if (isAsyncCommand)
+            if (!isAsyncCommand)
             {
-                builder.AppendLine(memberIndent + "    public async void Execute(object? parameter)");
-                builder.AppendLine(memberIndent + "    {");
-                builder.AppendLine(memberIndent + "        if (global::System.Threading.Interlocked.CompareExchange(ref _isExecuting, 1, 0) != 0)");
-                builder.AppendLine(memberIndent + "        {");
-                builder.AppendLine(memberIndent + "            return;");
-                builder.AppendLine(memberIndent + "        }");
-                builder.AppendLine();
-                builder.AppendLine(memberIndent + "        try");
-                builder.AppendLine(memberIndent + "        {");
-                builder.AppendLine(memberIndent + "            RaiseCanExecuteChanged();");
-                builder.AppendLine(memberIndent + "            await _execute().ConfigureAwait(true);");
-                builder.AppendLine(memberIndent + "        }");
-                builder.AppendLine(memberIndent + "        catch (Exception exception)");
-                builder.AppendLine(memberIndent + "        {");
-                builder.AppendLine(memberIndent + "            ReportExecutionFailure(exception);");
-                builder.AppendLine(memberIndent + "        }");
-                builder.AppendLine(memberIndent + "        finally");
-                builder.AppendLine(memberIndent + "        {");
-                builder.AppendLine(memberIndent + "            global::System.Threading.Interlocked.Exchange(ref _isExecuting, 0);");
-                builder.AppendLine(memberIndent + "            RaiseCanExecuteChanged();");
-                builder.AppendLine(memberIndent + "        }");
-                builder.AppendLine(memberIndent + "    }");
-                builder.AppendLine();
-                builder.AppendLine(memberIndent + "    private void ReportExecutionFailure(Exception exception)");
-                builder.AppendLine(memberIndent + "    {");
-                builder.AppendLine(memberIndent + "        _lastException = exception;");
-                builder.AppendLine(memberIndent + "        var handlers = ExecutionFailed;");
-                builder.AppendLine(memberIndent + "        if (handlers is null)");
-                builder.AppendLine(memberIndent + "        {");
-                builder.AppendLine(memberIndent + "            global::System.Diagnostics.Debug.WriteLine($\"[DreamineCommand] Unhandled asynchronous command exception: {exception}\");");
-                builder.AppendLine(memberIndent + "            return;");
-                builder.AppendLine(memberIndent + "        }");
-                builder.AppendLine();
-                builder.AppendLine(memberIndent + "        foreach (EventHandler<Exception> handler in handlers.GetInvocationList())");
-                builder.AppendLine(memberIndent + "        {");
-                builder.AppendLine(memberIndent + "            try");
-                builder.AppendLine(memberIndent + "            {");
-                builder.AppendLine(memberIndent + "                handler(this, exception);");
-                builder.AppendLine(memberIndent + "            }");
-                builder.AppendLine(memberIndent + "            catch (Exception callbackException)");
-                builder.AppendLine(memberIndent + "            {");
-                builder.AppendLine(memberIndent + "                global::System.Diagnostics.Debug.WriteLine($\"[DreamineCommand] ExecutionFailed subscriber threw: {callbackException}\");");
-                builder.AppendLine(memberIndent + "            }");
-                builder.AppendLine(memberIndent + "        }");
-                builder.AppendLine(memberIndent + "    }");
+                builder.AppendLine(memberIndent + "    public void Execute(object? parameter) => _execute();");
             }
             else
             {
-                builder.AppendLine(memberIndent + "    public void Execute(object? parameter) => _execute();");
+                builder.AppendLine(memberIndent + "    public async void Execute(object? parameter)");
+                builder.AppendLine(memberIndent + MemberBlockOpen);
+                builder.AppendLine(memberIndent + "        if (global::System.Threading.Interlocked.CompareExchange(ref _isExecuting, 1, 0) != 0)");
+                builder.AppendLine(memberIndent + BodyBlockOpen);
+                builder.AppendLine(memberIndent + "            return;");
+                builder.AppendLine(memberIndent + BodyBlockClose);
+                builder.AppendLine();
+                builder.AppendLine(memberIndent + "        try");
+                builder.AppendLine(memberIndent + BodyBlockOpen);
+                builder.AppendLine(memberIndent + "            RaiseCanExecuteChanged();");
+                builder.AppendLine(memberIndent + "            await _execute().ConfigureAwait(true);");
+                builder.AppendLine(memberIndent + BodyBlockClose);
+                builder.AppendLine(memberIndent + "        catch (Exception exception)");
+                builder.AppendLine(memberIndent + BodyBlockOpen);
+                builder.AppendLine(memberIndent + "            ReportExecutionFailure(exception);");
+                builder.AppendLine(memberIndent + BodyBlockClose);
+                builder.AppendLine(memberIndent + "        finally");
+                builder.AppendLine(memberIndent + BodyBlockOpen);
+                builder.AppendLine(memberIndent + "            global::System.Threading.Interlocked.Exchange(ref _isExecuting, 0);");
+                builder.AppendLine(memberIndent + "            RaiseCanExecuteChanged();");
+                builder.AppendLine(memberIndent + BodyBlockClose);
+                builder.AppendLine(memberIndent + MemberBlockClose);
+                builder.AppendLine();
+                AppendSafeEventDispatchMethod(
+                    builder,
+                    memberIndent,
+                    SafeEventDispatchKind.ExecutionFailed);
             }
             builder.AppendLine(memberIndent + "}");
             builder.AppendLine();
@@ -687,6 +673,63 @@ namespace Dreamine.MVVM.Generators
             }
 
             return builder.ToString();
+        }
+
+        /// <summary>
+        /// 생성 코드에 구독자 예외를 격리하는 event dispatch 메서드를 추가합니다.
+        /// </summary>
+        /// <param name="builder">생성 소스 builder입니다.</param>
+        /// <param name="memberIndent">소유 타입 멤버의 기본 들여쓰기입니다.</param>
+        /// <param name="dispatchKind">생성할 event dispatch 종류입니다.</param>
+        private static void AppendSafeEventDispatchMethod(
+            StringBuilder builder,
+            string memberIndent,
+            SafeEventDispatchKind dispatchKind)
+        {
+            bool isExecutionFailure = dispatchKind == SafeEventDispatchKind.ExecutionFailed;
+            string methodDeclaration = isExecutionFailure
+                ? "    private void ReportExecutionFailure(Exception exception)"
+                : "    public void RaiseCanExecuteChanged()";
+            string? preamble = isExecutionFailure ? "_lastException = exception;" : null;
+            string eventExpression = isExecutionFailure ? "ExecutionFailed" : "CanExecuteChanged";
+            string? noSubscriberStatement = isExecutionFailure
+                ? "global::System.Diagnostics.Debug.WriteLine($\"[DreamineCommand] Unhandled asynchronous command exception: {exception}\");"
+                : null;
+            string handlerType = isExecutionFailure ? "EventHandler<Exception>" : "EventHandler";
+            string invocation = isExecutionFailure ? "handler(this, exception);" : "handler(this, EventArgs.Empty);";
+            string catchVariable = isExecutionFailure ? "callbackException" : "exception";
+            string catchStatement = isExecutionFailure
+                ? "global::System.Diagnostics.Debug.WriteLine($\"[DreamineCommand] ExecutionFailed subscriber threw: {callbackException}\");"
+                : "ReportExecutionFailure(exception);";
+
+            builder.AppendLine(memberIndent + methodDeclaration);
+            builder.AppendLine(memberIndent + MemberBlockOpen);
+            if (!string.IsNullOrEmpty(preamble))
+            {
+                builder.AppendLine(memberIndent + "        " + preamble);
+            }
+            builder.AppendLine(memberIndent + "        var handlers = " + eventExpression + ";");
+            builder.AppendLine(memberIndent + "        if (handlers is null)");
+            builder.AppendLine(memberIndent + BodyBlockOpen);
+            if (!string.IsNullOrEmpty(noSubscriberStatement))
+            {
+                builder.AppendLine(memberIndent + "            " + noSubscriberStatement);
+            }
+            builder.AppendLine(memberIndent + "            return;");
+            builder.AppendLine(memberIndent + BodyBlockClose);
+            builder.AppendLine();
+            builder.AppendLine(memberIndent + "        foreach (" + handlerType + " handler in handlers.GetInvocationList())");
+            builder.AppendLine(memberIndent + BodyBlockOpen);
+            builder.AppendLine(memberIndent + "            try");
+            builder.AppendLine(memberIndent + NestedBlockOpen);
+            builder.AppendLine(memberIndent + "                " + invocation);
+            builder.AppendLine(memberIndent + NestedBlockClose);
+            builder.AppendLine(memberIndent + "            catch (Exception " + catchVariable + ")");
+            builder.AppendLine(memberIndent + NestedBlockOpen);
+            builder.AppendLine(memberIndent + "                " + catchStatement);
+            builder.AppendLine(memberIndent + NestedBlockClose);
+            builder.AppendLine(memberIndent + BodyBlockClose);
+            builder.AppendLine(memberIndent + MemberBlockClose);
         }
 
         /// <summary>
@@ -857,6 +900,15 @@ namespace Dreamine.MVVM.Generators
             Void,
             Task,
             ValueTask
+        }
+
+        /// <summary>
+        /// 생성할 안전한 event dispatch 메서드 종류입니다.
+        /// </summary>
+        private enum SafeEventDispatchKind
+        {
+            CanExecuteChanged,
+            ExecutionFailed
         }
 
         /// <summary>
