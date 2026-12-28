@@ -22,7 +22,7 @@ public sealed class ConsumerContractTests
         "Consumer", sources.Select((source, i) => CSharpSyntaxTree.ParseText(Imports + source, path: $"Input{i}.cs")),
         References, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
 
-    private static GeneratorDriver Driver(bool track = false) => CSharpGeneratorDriver.Create(
+    private static CSharpGeneratorDriver Driver(bool track = false) => CSharpGeneratorDriver.Create(
         [new DreamineAutoWiringGenerator().AsSourceGenerator(), new DreamineCommandSourceGenerator().AsSourceGenerator(),
          new DreamineEntryGenerator().AsSourceGenerator()],
         driverOptions: new GeneratorDriverOptions(IncrementalGeneratorOutputKind.None, track));

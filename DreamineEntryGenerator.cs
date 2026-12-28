@@ -14,11 +14,12 @@ namespace Dreamine.MVVM.Generators
     [Generator]
     public sealed class DreamineEntryGenerator : IIncrementalGenerator
     {
+        private const string DiagnosticCategory = "Dreamine.MVVM.Generators";
         private const string EntryAttributeMetadataName = "Dreamine.MVVM.Attributes.DreamineEntryAttribute";
         private static readonly DiagnosticDescriptor UnsupportedEntry = new(
             "DMG004", "Unsupported entry declaration",
             "Entry '{0}' must be a top-level, non-generic class without an OnStartup override",
-            "Dreamine.MVVM.Generators", DiagnosticSeverity.Error, true);
+            DiagnosticCategory, DiagnosticSeverity.Error, true);
 
         private const string WpfApplicationMetadataName = "System.Windows.Application";
 
@@ -26,7 +27,7 @@ namespace Dreamine.MVVM.Generators
             id: "DMG001",
             title: "Entry class must be partial",
             messageFormat: "Class '{0}' marked with [DreamineEntry] must be declared partial",
-            category: "Dreamine.MVVM.Generators",
+            category: DiagnosticCategory,
             defaultSeverity: DiagnosticSeverity.Error,
             isEnabledByDefault: true);
 
@@ -34,7 +35,7 @@ namespace Dreamine.MVVM.Generators
             id: "DMG002",
             title: "Entry class must inherit Application",
             messageFormat: "Class '{0}' marked with [DreamineEntry] must inherit System.Windows.Application",
-            category: "Dreamine.MVVM.Generators",
+            category: DiagnosticCategory,
             defaultSeverity: DiagnosticSeverity.Error,
             isEnabledByDefault: true);
 
@@ -42,7 +43,7 @@ namespace Dreamine.MVVM.Generators
             id: "DMG003",
             title: "Only one entry class is allowed",
             messageFormat: "Only one valid [DreamineEntry] class is allowed but '{0}' is also marked as an entry",
-            category: "Dreamine.MVVM.Generators",
+            category: DiagnosticCategory,
             defaultSeverity: DiagnosticSeverity.Error,
             isEnabledByDefault: true);
 

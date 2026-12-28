@@ -9,6 +9,8 @@ namespace Dreamine.MVVM.Generators.Tests;
 
 public sealed class GeneratorTests
 {
+    private static readonly string[] CommandNames = { "SaveCommand", "SendCommand", "CheckCommand" };
+
     /// <summary>Both synchronous and async commands respect the current predicate on direct calls.</summary>
     [Fact]
     public void GeneratedCommandsRecheckEligibilityOnExecute()
@@ -33,8 +35,8 @@ public sealed class GeneratorTests
         var assembly = CompileGeneratedAssembly(source);
         var type = GetRequiredType(assembly, "Sample.EditViewModel");
         var vm = Activator.CreateInstance(type)!;
-        var commands = new[] { "SaveCommand", "SendCommand", "CheckCommand" }
-            .Select(name => Assert.IsAssignableFrom<ICommand>(GetRequiredProperty(type, name).GetValue(vm)))
+        var commands = CommandNames
+            .Select(name => Assert.IsType<ICommand>(GetRequiredProperty(type, name).GetValue(vm), exactMatch: false))
             .ToList();
         Assert.All(commands, cmd => { Assert.False(cmd.CanExecute(null)); cmd.Execute(null); });
         Assert.Equal(0, GetRequiredProperty(type, "Calls").GetValue(vm));

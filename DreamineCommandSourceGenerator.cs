@@ -137,7 +137,7 @@ namespace Dreamine.MVVM.Generators
             if (!forward && declaration && candidate.MethodSymbol.PartialImplementationPart is null) return false;
 
             return candidate.BindTo is null || (forward && candidate.MethodSymbol.ReturnsVoid &&
-                IsPath(SyntaxFactory.ParseExpression(candidate.BindTo!)));
+                IsPath(SyntaxFactory.ParseExpression(candidate.BindTo)));
         }
 
         private static bool IsInvocation(string value)
