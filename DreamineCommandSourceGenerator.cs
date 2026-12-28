@@ -1,7 +1,6 @@
-﻿using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Text;
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
@@ -79,60 +78,26 @@ namespace Dreamine.MVVM.Generators
         /// <param name="context">생성기 초기화 컨텍스트입니다.</param>
         public void Initialize(IncrementalGeneratorInitializationContext context)
         {
-            IncrementalValueProvider<INamedTypeSymbol?> attributeSymbolProvider =
-                context.CompilationProvider.Select(
-                    static (compilation, _) => compilation.GetTypeByMetadataName(DreamineCommandAttributeMetadataName));
-
-            IncrementalValueProvider<ImmutableArray<CommandCandidateModel>> candidateProvider =
-                context.SyntaxProvider
-                    .CreateSyntaxProvider(
-                        predicate: static (node, _) => node is MethodDeclarationSyntax { AttributeLists.Count: > 0 },
-                        transform: static (syntaxContext, _) => syntaxContext)
-                    .Combine(attributeSymbolProvider)
-                    .Select(static (pair, _) => TryCreateCandidate(pair.Left, pair.Right))
-                    .Where(static candidate => candidate is not null)
-                    .Select(static (candidate, _) => candidate!)
-                    .Collect();
-
-            context.RegisterSourceOutput(candidateProvider, static (sourceProductionContext, candidates) =>
-            {
-                Emit(sourceProductionContext, candidates);
-            });
+            var candidates = context.SyntaxProvider.ForAttributeWithMetadataName(
+                    DreamineCommandAttributeMetadataName,
+                    static (node, _) => node is MethodDeclarationSyntax,
+                    static (syntax, token) => TryCreateCandidate(syntax, token))
+                .Where(static candidate => candidate is not null)
+                .Select(static (candidate, _) => candidate!)
+                .Collect();
+            GeneratedUnit.Register(context, candidates.SelectMany(static (items, token) => BuildUnits(items, token)));
         }
 
-        /// <summary>
-        /// 구문/시맨틱 정보를 기반으로 생성 후보를 구성합니다.
-        /// </summary>
-        /// <param name="context">구문 분석 컨텍스트입니다.</param>
-        /// <param name="attributeSymbol"><c>DreamineCommandAttribute</c> 심볼입니다.</param>
-        /// <returns>유효한 후보이면 모델을 반환하고, 아니면 <see langword="null"/>을 반환합니다.</returns>
         private static CommandCandidateModel? TryCreateCandidate(
-            GeneratorSyntaxContext context,
-            INamedTypeSymbol? attributeSymbol)
+            GeneratorAttributeSyntaxContext context, System.Threading.CancellationToken token)
         {
-            if (attributeSymbol is null)
-            {
-                return null;
-            }
-
-            if (context.Node is not MethodDeclarationSyntax methodSyntax)
-            {
-                return null;
-            }
-
-            if (context.SemanticModel.GetDeclaredSymbol(methodSyntax) is not IMethodSymbol methodSymbol)
-            {
-                return null;
-            }
-
-            AttributeData? attributeData = methodSymbol
-                .GetAttributes()
-                .FirstOrDefault(attribute => SymbolEqualityComparer.Default.Equals(attribute.AttributeClass, attributeSymbol));
-
-            if (attributeData is null)
-            {
-                return null;
-            }
+            token.ThrowIfCancellationRequested();
+            var methodSyntax = (MethodDeclarationSyntax)context.TargetNode;
+            var methodSymbol = (IMethodSymbol)context.TargetSymbol;
+            var attributeSymbol = context.SemanticModel.Compilation.GetTypeByMetadataName(DreamineCommandAttributeMetadataName);
+            var attributeData = context.Attributes.FirstOrDefault(a =>
+                SymbolEqualityComparer.Default.Equals(a.AttributeClass, attributeSymbol));
+            if (attributeData == null) return null;
 
             string? targetMethod = GetConstructorStringArgument(attributeData, 0);
             string? bindTo = GetNamedStringArgument(attributeData, "BindTo");
@@ -150,49 +115,87 @@ namespace Dreamine.MVVM.Generators
                 canExecuteMethod);
         }
 
-        /// <summary>
-        /// 수집된 후보를 진단하고 소스를 생성합니다.
-        /// </summary>
-        /// <param name="context">소스 출력 컨텍스트입니다.</param>
-        /// <param name="candidates">수집된 후보 목록입니다.</param>
-        private static void Emit(
-            SourceProductionContext context,
-            ImmutableArray<CommandCandidateModel> candidates)
+        private static readonly DiagnosticDescriptor InvalidOptionDescriptor = new(
+            id: "DMCMD007",
+            title: "Invalid command option",
+            messageFormat: "Check the command name, target, binding or partial implementation for '{0}'",
+            category: "Dreamine.MVVM.Generators",
+            defaultSeverity: DiagnosticSeverity.Error,
+            isEnabledByDefault: true);
+
+        private static bool ValidOptions(CommandCandidateModel candidate)
         {
-            if (candidates.IsDefaultOrEmpty)
-            {
-                return;
-            }
+            if (!GeneratorShape.Identifier(candidate.CommandPropertyName) ||
+                candidate.CommandPropertyName == candidate.MethodSymbol.ContainingType.Name)
+                return false;
 
-            foreach (CommandCandidateModel candidate in candidates)
-            {
-                List<Diagnostic> diagnostics = ValidateCandidate(candidate, candidates);
-                foreach (Diagnostic diagnostic in diagnostics)
-                {
-                    context.ReportDiagnostic(diagnostic);
-                }
+            bool forward = candidate.TargetMethod != null;
+            bool declaration = candidate.MethodSyntax.Body is null && candidate.MethodSyntax.ExpressionBody is null;
+            if (forward && (string.IsNullOrWhiteSpace(candidate.TargetMethod) ||
+                !declaration || candidate.MethodSymbol.PartialImplementationPart is not null ||
+                !IsInvocation(candidate.TargetMethod!))) return false;
+            if (!forward && declaration && candidate.MethodSymbol.PartialImplementationPart is null) return false;
 
-                if (diagnostics.Count > 0)
-                {
-                    continue;
-                }
-
-                string source = BuildSource(candidate);
-                string fileName = BuildFileName(candidate);
-
-                context.AddSource(fileName, SourceText.From(source, Encoding.UTF8));
-            }
+            return candidate.BindTo is null || (forward && candidate.MethodSymbol.ReturnsVoid &&
+                IsPath(SyntaxFactory.ParseExpression(candidate.BindTo!)));
         }
+
+        private static bool IsInvocation(string value)
+        {
+            var parsed = SyntaxFactory.ParseExpression(NormalizeInvocation(value));
+            return parsed is InvocationExpressionSyntax invocation && !parsed.ContainsDiagnostics &&
+                !parsed.ContainsDirectives && IsPath(invocation.Expression);
+        }
+
+        private static bool IsPath(ExpressionSyntax expression)
+        {
+            if (expression.ContainsDiagnostics || expression.ContainsDirectives) return false;
+            while (expression is MemberAccessExpressionSyntax member) expression = member.Expression;
+            return expression is IdentifierNameSyntax or GenericNameSyntax or ThisExpressionSyntax or BaseExpressionSyntax or AliasQualifiedNameSyntax;
+        }
+
+        internal static bool Claims(IMethodSymbol method, INamedTypeSymbol command, string name)
+        {
+            var attribute = method.GetAttributes().FirstOrDefault(a => SymbolEqualityComparer.Default.Equals(a.AttributeClass, command));
+            if (attribute == null) return false;
+            var property = BuildCommandPropertyName(method.Name, GetNamedStringArgument(attribute, "CommandName"));
+            return GetGeneratedMemberClaims(method, property).Any(c => c.Name == name);
+        }
+
+        private static ImmutableArray<GeneratedUnit> BuildUnits(ImmutableArray<CommandCandidateModel> candidates,
+            System.Threading.CancellationToken token)
+        {
+            var result = ImmutableArray.CreateBuilder<GeneratedUnit>();
+            foreach (var group in candidates.GroupBy(c => c.MethodSymbol.ContainingType, SymbolEqualityComparer.Default))
+            {
+                token.ThrowIfCancellationRequested();
+                var members = group.ToImmutableArray();
+                var claims = members.SelectMany(c => GetGeneratedMemberClaims(c.MethodSymbol, c.CommandPropertyName))
+                    .ToLookup(c => c.Name, StringComparer.Ordinal);
+                foreach (var candidate in members)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var diagnostics = ValidateCandidate(candidate, claims, token);
+                    if (diagnostics.Count == 0)
+                        result.Add(new GeneratedUnit(BuildFileName(candidate), BuildSource(candidate)));
+                    else
+                        result.AddRange(diagnostics.Select(d => new GeneratedUnit(d)));
+                }
+            }
+            return result.ToImmutable();
+        }
+
 
         /// <summary>
         /// 후보의 유효성을 검증합니다.
         /// </summary>
         /// <param name="candidate">검사할 후보입니다.</param>
-        /// <param name="allCandidates">같은 compilation에서 수집된 전체 후보입니다.</param>
+        /// <param name="token">생성 취소 토큰입니다.</param>
+        /// <param name="claims">해당 형식에서 예정된 멤버 이름의 인덱스입니다.</param>
         /// <returns>발견된 진단 목록입니다.</returns>
         private static List<Diagnostic> ValidateCandidate(
             CommandCandidateModel candidate,
-            ImmutableArray<CommandCandidateModel> allCandidates)
+            ILookup<string, GeneratedMemberClaim> claims, System.Threading.CancellationToken token)
         {
             List<Diagnostic> diagnostics = new List<Diagnostic>();
 
@@ -206,7 +209,8 @@ namespace Dreamine.MVVM.Generators
                     candidate.MethodSymbol.ToDisplayString()));
             }
 
-            if (!IsContainingTypePartial(candidate.MethodSymbol.ContainingType))
+            if (GetContainingTypeChain(candidate.MethodSymbol.ContainingType)
+                .Any(type => !GeneratorShape.IsPartial(type, token) || type.TypeKind is not (TypeKind.Class or TypeKind.Struct)))
             {
                 diagnostics.Add(Diagnostic.Create(
                     ContainingTypeMustBePartialDescriptor,
@@ -214,7 +218,8 @@ namespace Dreamine.MVVM.Generators
                     candidate.MethodSymbol.ContainingType.ToDisplayString()));
             }
 
-            if (!IsSupportedParameterlessMethod(candidate.MethodSymbol))
+            if (candidate.MethodSymbol.ContainingType.IsStatic || candidate.MethodSymbol.ContainingType.TypeKind != TypeKind.Class ||
+                !IsSupportedParameterlessMethod(candidate.MethodSymbol))
             {
                 diagnostics.Add(Diagnostic.Create(
                     MethodMustBeSupportedParameterlessDescriptor,
@@ -231,7 +236,12 @@ namespace Dreamine.MVVM.Generators
                     candidate.MethodSymbol.ContainingType.ToDisplayString()));
             }
 
-            ValidateGeneratedMemberClaims(candidate, allCandidates, diagnostics);
+            if (!ValidOptions(candidate))
+            {
+                diagnostics.Add(Diagnostic.Create(InvalidOptionDescriptor, candidate.MethodSyntax.Identifier.GetLocation(),
+                    candidate.MethodSymbol.Name));
+            }
+            ValidateGeneratedMemberClaims(candidate, claims, diagnostics);
 
             if (!string.IsNullOrWhiteSpace(candidate.CanExecuteMethod) &&
                 !HasValidCanExecuteMethod(candidate.MethodSymbol.ContainingType, candidate.CanExecuteMethod!))
@@ -250,14 +260,14 @@ namespace Dreamine.MVVM.Generators
         /// 후보가 생성하는 멤버와 기존/다른 생성 후보 사이의 이름 충돌을 검증합니다.
         /// </summary>
         /// <param name="candidate">검사할 command 후보입니다.</param>
-        /// <param name="allCandidates">같은 compilation에서 수집된 전체 후보입니다.</param>
+        /// <param name="claims">해당 형식에서 예정된 멤버 이름의 인덱스입니다.</param>
         /// <param name="diagnostics">발견된 진단을 추가할 목록입니다.</param>
         private static void ValidateGeneratedMemberClaims(
             CommandCandidateModel candidate,
-            ImmutableArray<CommandCandidateModel> allCandidates,
+            ILookup<string, GeneratedMemberClaim> claims,
             ICollection<Diagnostic> diagnostics)
         {
-            IReadOnlyList<GeneratedMemberClaim> generatedClaims = GetGeneratedMemberClaims(candidate);
+            IReadOnlyList<GeneratedMemberClaim> generatedClaims = GetGeneratedMemberClaims(candidate.MethodSymbol, candidate.CommandPropertyName);
             foreach (IGrouping<string, GeneratedMemberClaim> claimGroup in generatedClaims
                 .GroupBy(claim => claim.Name, StringComparer.Ordinal))
             {
@@ -274,16 +284,8 @@ namespace Dreamine.MVVM.Generators
                         candidate.MethodSymbol.ContainingType.ToDisplayString()));
                 }
 
-                List<GeneratedMemberClaim> competingClaims = allCandidates
-                    .Where(other => !ReferenceEquals(other, candidate) &&
-                        SymbolEqualityComparer.Default.Equals(
-                            other.MethodSymbol.ContainingType,
-                            candidate.MethodSymbol.ContainingType))
-                    .SelectMany(GetGeneratedMemberClaims)
-                    .Where(claim => string.Equals(claim.Name, generatedName, StringComparison.Ordinal))
-                    .ToList();
-
-                if (competingClaims.Count == 0)
+                var competingClaims = claims[generatedName];
+                if (competingClaims.Count() <= claimGroup.Count())
                 {
                     continue;
                 }
@@ -303,25 +305,24 @@ namespace Dreamine.MVVM.Generators
         /// <summary>
         /// 후보 하나가 생성할 owner-level 멤버 이름을 반환합니다.
         /// </summary>
-        /// <param name="candidate">검사할 command 후보입니다.</param>
+        /// <param name="method">명령 메서드입니다.</param>
+        /// <param name="commandPropertyName">생성할 속성의 이름입니다.</param>
         /// <returns>command property와 지원 멤버 이름 목록입니다.</returns>
-        private static IReadOnlyList<GeneratedMemberClaim> GetGeneratedMemberClaims(
-            CommandCandidateModel candidate)
+        private static IReadOnlyList<GeneratedMemberClaim> GetGeneratedMemberClaims(IMethodSymbol method, string commandPropertyName)
         {
-            string commandPropertyName = candidate.CommandPropertyName;
             List<GeneratedMemberClaim> claims = new List<GeneratedMemberClaim>
             {
                 new GeneratedMemberClaim(commandPropertyName, isCommandProperty: true),
                 new GeneratedMemberClaim("_" + ToCamel(commandPropertyName), isCommandProperty: false),
                 new GeneratedMemberClaim(
-                    "__DreamineGeneratedCommand_" + candidate.MethodSymbol.Name,
+                    "__DreamineGeneratedCommand_" + method.Name,
                     isCommandProperty: false),
                 new GeneratedMemberClaim(
                     "Notify" + commandPropertyName + "CanExecuteChanged",
                     isCommandProperty: false)
             };
 
-            CommandReturnKind returnKind = GetCommandReturnKind(candidate.MethodSymbol);
+            CommandReturnKind returnKind = GetCommandReturnKind(method);
             if (returnKind is CommandReturnKind.Task or CommandReturnKind.ValueTask)
             {
                 claims.Add(new GeneratedMemberClaim(
@@ -345,24 +346,7 @@ namespace Dreamine.MVVM.Generators
             return methodSyntax.Modifiers.Any(modifier => modifier.IsKind(SyntaxKind.PartialKeyword));
         }
 
-        /// <summary>
-        /// containing type이 partial인지 확인합니다.
-        /// </summary>
-        /// <param name="typeSymbol">검사할 타입 심볼입니다.</param>
-        /// <returns>partial 타입이면 <see langword="true"/>이고, 아니면 <see langword="false"/>입니다.</returns>
-        private static bool IsContainingTypePartial(INamedTypeSymbol typeSymbol)
-        {
-            foreach (SyntaxReference syntaxReference in typeSymbol.DeclaringSyntaxReferences)
-            {
-                if (syntaxReference.GetSyntax() is TypeDeclarationSyntax typeDeclaration &&
-                    typeDeclaration.Modifiers.Any(modifier => modifier.IsKind(SyntaxKind.PartialKeyword)))
-                {
-                    return true;
-                }
-            }
 
-            return false;
-        }
 
         /// <summary>
         /// 메서드가 지원되는 parameterless command 형식인지 확인합니다.
@@ -373,7 +357,8 @@ namespace Dreamine.MVVM.Generators
         {
             return methodSymbol.Parameters.Length == 0 &&
                    GetCommandReturnKind(methodSymbol) != CommandReturnKind.Unsupported &&
-                   !methodSymbol.IsGenericMethod;
+                   !methodSymbol.IsGenericMethod && !methodSymbol.ReturnsByRef && !methodSymbol.ReturnsByRefReadonly &&
+                   !(methodSymbol.ReturnsVoid && methodSymbol.IsAsync);
         }
 
         /// <summary>
@@ -415,11 +400,19 @@ namespace Dreamine.MVVM.Generators
 
         private static bool HasValidCanExecuteMethod(INamedTypeSymbol typeSymbol, string methodName)
         {
-            return typeSymbol.GetMembers(methodName)
-                .OfType<IMethodSymbol>()
-                .Any(m => m.Parameters.Length == 0 &&
-                          !m.ReturnsVoid &&
-                          m.ReturnType.SpecialType == SpecialType.System_Boolean);
+            for (INamedTypeSymbol? type = typeSymbol; type != null; type = type.BaseType)
+            {
+                var members = type.GetMembers(methodName);
+                if (members.Length == 0) continue;
+                return members.OfType<IMethodSymbol>().Any(m =>
+                    !m.IsGenericMethod && m.Parameters.Length == 0 && !m.ReturnsByRef && !m.ReturnsByRefReadonly &&
+                    m.ReturnType.SpecialType == SpecialType.System_Boolean &&
+                    (SymbolEqualityComparer.Default.Equals(type, typeSymbol) ||
+                     m.DeclaredAccessibility is Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal ||
+                     (SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, typeSymbol.ContainingAssembly) &&
+                      m.DeclaredAccessibility != Accessibility.Private)));
+            }
+            return false;
         }
 
         /// <summary>
@@ -480,7 +473,7 @@ namespace Dreamine.MVVM.Generators
             builder.AppendLine("// <auto-generated />");
             builder.AppendLine("#nullable enable");
             builder.AppendLine("using System;");
-            builder.AppendLine("using System.Windows.Input;");
+            builder.AppendLine("using global::System.Windows.Input;");
             if (isAsyncCommand)
             {
                 builder.AppendLine("using System.Threading.Tasks;");
@@ -496,7 +489,7 @@ namespace Dreamine.MVVM.Generators
             for (int i = 0; i < typeChain.Count; i++)
             {
                 string indent = new string(' ', 4 * (i + 1));
-                builder.AppendLine(indent + GetTypeDeclarationHeader(typeChain[i]));
+                builder.AppendLine(indent + GeneratorShape.Header(typeChain[i]));
                 builder.AppendLine(indent + "{");
             }
 
@@ -507,9 +500,11 @@ namespace Dreamine.MVVM.Generators
             builder.AppendLine(memberIndent + "/// </summary>");
             builder.AppendLine(memberIndent + "private ICommand? " + commandFieldName + ";");
             string ctorArgs = !string.IsNullOrWhiteSpace(candidate.CanExecuteMethod)
-                ? BuildExecuteArgument(candidate.MethodSymbol.Name, returnKind) + ", " + candidate.CanExecuteMethod
-                : BuildExecuteArgument(candidate.MethodSymbol.Name, returnKind);
-            builder.AppendLine(memberIndent + "public ICommand " + candidate.CommandPropertyName + " => " + commandFieldName + " ??= new " + helperTypeName + "(" + ctorArgs + ");");
+                ? BuildExecuteArgument(GeneratorShape.Escape(candidate.MethodSymbol.Name), returnKind) + ", " + GeneratorShape.Escape(candidate.CanExecuteMethod!)
+                : BuildExecuteArgument(GeneratorShape.Escape(candidate.MethodSymbol.Name), returnKind);
+            builder.AppendLine(memberIndent + "/// <summary>Gets the command for this action.</summary>");
+            builder.AppendLine(memberIndent + "public ICommand " + GeneratorShape.Escape(candidate.CommandPropertyName) + " => " + commandFieldName + " ??= new " + helperTypeName + "(" + ctorArgs + ");");
+            builder.AppendLine(memberIndent + "/// <summary>Raises CanExecuteChanged if the command has been requested.</summary>");
             builder.AppendLine(memberIndent + "public void Notify" + candidate.CommandPropertyName + "CanExecuteChanged()");
             builder.AppendLine(memberIndent + "{");
             builder.AppendLine(memberIndent + "    if (" + commandFieldName + " is " + helperTypeName + " command)");
@@ -521,11 +516,13 @@ namespace Dreamine.MVVM.Generators
 
             if (isAsyncCommand)
             {
+                builder.AppendLine(memberIndent + "/// <summary>Gets the exception from the last failed execution, if any.</summary>");
                 builder.AppendLine(memberIndent + "public Exception? " + candidate.CommandPropertyName + "LastException =>");
                 builder.AppendLine(memberIndent + "    " + commandFieldName + " is " + helperTypeName + " command ? command.LastException : null;");
+                builder.AppendLine(memberIndent + "/// <summary>Raised when an asynchronous execution fails.</summary>");
                 builder.AppendLine(memberIndent + "public event EventHandler<Exception>? " + candidate.CommandPropertyName + "ExecutionFailed");
                 builder.AppendLine(memberIndent + "{");
-                builder.AppendLine(memberIndent + "    add => ((" + helperTypeName + ")" + candidate.CommandPropertyName + ").ExecutionFailed += value;");
+                builder.AppendLine(memberIndent + "    add => ((" + helperTypeName + ")" + GeneratorShape.Escape(candidate.CommandPropertyName) + ").ExecutionFailed += value;");
                 builder.AppendLine(memberIndent + "    remove");
                 builder.AppendLine(memberIndent + MemberBlockOpen);
                 builder.AppendLine(memberIndent + "        if (" + commandFieldName + " is " + helperTypeName + " command)");
@@ -626,13 +623,16 @@ namespace Dreamine.MVVM.Generators
 
             if (!isAsyncCommand)
             {
-                builder.AppendLine(memberIndent + "    public void Execute(object? parameter) => _execute();");
+                builder.AppendLine(memberIndent + "    public void Execute(object? parameter)");
+                builder.AppendLine(memberIndent + MemberBlockOpen);
+                builder.AppendLine(memberIndent + "        if (CanExecute(parameter)) _execute();");
+                builder.AppendLine(memberIndent + MemberBlockClose);
             }
             else
             {
                 builder.AppendLine(memberIndent + "    public async void Execute(object? parameter)");
                 builder.AppendLine(memberIndent + MemberBlockOpen);
-                builder.AppendLine(memberIndent + "        if (global::System.Threading.Interlocked.CompareExchange(ref _isExecuting, 1, 0) != 0)");
+                builder.AppendLine(memberIndent + "        if (!CanExecute(parameter) || global::System.Threading.Interlocked.CompareExchange(ref _isExecuting, 1, 0) != 0)");
                 builder.AppendLine(memberIndent + BodyBlockOpen);
                 builder.AppendLine(memberIndent + "            return;");
                 builder.AppendLine(memberIndent + BodyBlockClose);
@@ -827,39 +827,7 @@ namespace Dreamine.MVVM.Generators
             return stack.ToList();
         }
 
-        /// <summary>
-        /// partial 타입 선언 헤더를 생성합니다.
-        /// </summary>
-        /// <param name="typeSymbol">대상 타입 심볼입니다.</param>
-        /// <returns>생성용 타입 선언 헤더입니다.</returns>
-        private static string GetTypeDeclarationHeader(INamedTypeSymbol typeSymbol)
-        {
-            string kind = typeSymbol.TypeKind switch
-            {
-                TypeKind.Class => "partial class",
-                TypeKind.Struct => "partial struct",
-                _ => "partial class"
-            };
 
-            string accessibility = typeSymbol.DeclaredAccessibility switch
-            {
-                Accessibility.Public => "public",
-                Accessibility.Internal => "internal",
-                Accessibility.Private => "private",
-                Accessibility.Protected => "protected",
-                Accessibility.ProtectedAndInternal => "protected internal",
-                Accessibility.ProtectedOrInternal => "protected internal",
-                _ => "internal"
-            };
-
-            string staticKeyword = typeSymbol.IsStatic ? " static" : string.Empty;
-
-            string typeParameters = typeSymbol.TypeParameters.Length > 0
-                ? "<" + string.Join(", ", typeSymbol.TypeParameters.Select(parameter => parameter.Name)) + ">"
-                : string.Empty;
-
-            return accessibility + staticKeyword + " " + kind + " " + typeSymbol.Name + typeParameters;
-        }
 
         /// <summary>
         /// 파일명에 안전한 형태로 문자열을 정리합니다.
