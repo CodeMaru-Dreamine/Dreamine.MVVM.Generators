@@ -10,120 +10,131 @@ on:
 permissions:
   contents: read
 
-env:
-  SONAR_PROJECT_KEY: CodeMaru-Dreamine_Dreamine.MVVM.Generators
-  SONAR_ORGANIZATION: codemaru-dreamine
-  SONAR_PROJECT_VERSION: 1.0.13
-  SONAR_SCANNER_VERSION: 11.2.1
-  SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-
 jobs:
   build-test-analyze:
     name: Build, test, package, and analyze
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 45
+    env:
+      SONAR_PROJECT_KEY: CodeMaru-Dreamine_Dreamine.MVVM.Generators
+      SONAR_ORGANIZATION: codemaru-dreamine
+      SONAR_PROJECT_VERSION: '1.0.13'
+      HAS_SONAR: ${{ secrets.SONAR_TOKEN != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+      PACKAGE_ID: Dreamine.MVVM.Generators
+      PACKAGE_VERSION: '1.1.0'
+      LIBRARY: src/Generators
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
 
     steps:
-      - name: Check out package
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: src/Generators
+          persist-credentials: false
           fetch-depth: 0
-
-      - name: Check out attributes dependency
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+          path: ${{ env.LIBRARY }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: CodeMaru-Dreamine/Dreamine.MVVM.Attributes
-          path: src/Attributes
+          repository: CodeMaru-Dreamine/Dreamine.MVVM.FullKit
+          ref: 796288c9a9fb821bd76d7a4bc11dcdafdeff5dbe
+          path: pipeline
+          persist-credentials: false
+          sparse-checkout: .github/nuget
 
-      - name: Set up .NET
-        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: |
+            8.0.428
+            9.0.315
+            10.0.405
 
-      - name: Restore central package versions
-        shell: pwsh
-        run: Copy-Item src/Generators/Directory.Packages.props src/Directory.Packages.props -Force
-
-      - name: Install analysis tools
-        if: env.SONAR_TOKEN != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      - name: Restore pinned projects and tools
         shell: pwsh
         run: |
-          dotnet tool install --global dotnet-sonarscanner --version $env:SONAR_SCANNER_VERSION
-          dotnet tool install --global dotnet-coverage
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:GITHUB_REF -eq 'refs/heads/main' -and $env:HAS_SONAR -ne 'true') { throw 'Sonar analysis is required.' }
+          @{ sdk = @{ version = '10.0.405'; rollForward = 'disable' } } | ConvertTo-Json | Set-Content global.json
+          if ((dotnet --version) -ne '10.0.405') { throw 'Unexpected SDK.' }
+          ./pipeline/.github/nuget/Checkout-Dependencies.ps1 -Package $env:PACKAGE_ID -Source $env:LIBRARY
+          dotnet tool install dotnet-coverage --version 18.12.0 --tool-path "$env:RUNNER_TEMP/tools"
+          if ($env:HAS_SONAR -eq 'true') {
+            dotnet tool install dotnet-sonarscanner --version 11.2.1 --tool-path "$env:RUNNER_TEMP/tools"
+          }
+          dotnet restore "$env:LIBRARY/tests/$env:PACKAGE_ID.Tests/$env:PACKAGE_ID.Tests.csproj" -p:GeneratePackageOnBuild=false
+          dotnet restore "$env:LIBRARY/$env:PACKAGE_ID.csproj" -p:GeneratePackageOnBuild=false
 
-      - name: Align SonarCloud project settings
-        if: env.SONAR_TOKEN != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      - name: Start SonarCloud analysis
+        if: env.HAS_SONAR == 'true'
         shell: pwsh
+        working-directory: ${{ env.LIBRARY }}
         env:
-          GITHUB_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: |
-          $headers = @{ Accept = 'application/json'; Authorization = "Bearer $env:SONAR_TOKEN" }
-          $basicToken = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$($env:SONAR_TOKEN):"))
-          $basicHeaders = @{ Accept = 'application/json'; Authorization = "Basic $basicToken" }
-          try {
-            Invoke-RestMethod -Method Post -Uri 'https://sonarcloud.io/api/autoscan/activation' -Headers $basicHeaders -ContentType 'application/x-www-form-urlencoded' -Body @{ projectKey = $env:SONAR_PROJECT_KEY; enable = 'false' } | Out-Null
-            $qualityGates = Invoke-RestMethod -Method Get -Uri "https://sonarcloud.io/api/qualitygates/list?organization=$($env:SONAR_ORGANIZATION)" -Headers $headers
-            $qualityGateId = $qualityGates.default
-            if ($null -eq $qualityGateId) {
-              $qualityGateId = ($qualityGates.qualitygates | Where-Object name -eq 'Sonar way' | Select-Object -First 1).id
-            }
-            Invoke-RestMethod -Method Post -Uri 'https://sonarcloud.io/api/qualitygates/select' -Headers $headers -ContentType 'application/x-www-form-urlencoded' -Body @{ organization = $env:SONAR_ORGANIZATION; projectKey = $env:SONAR_PROJECT_KEY; gateId = $qualityGateId } | Out-Null
-            $encodedProject = [Uri]::EscapeDataString($env:SONAR_PROJECT_KEY)
-            $branches = Invoke-RestMethod -Method Get -Uri "https://sonarcloud.io/api/project_branches/list?project=$encodedProject" -Headers $headers
-            $currentMain = $branches.branches | Where-Object isMain | Select-Object -First 1
-            if ($null -ne $currentMain -and $currentMain.name -ne $env:GITHUB_DEFAULT_BRANCH) {
-              $conflictingBranch = $branches.branches | Where-Object { -not $_.isMain -and $_.name -eq $env:GITHUB_DEFAULT_BRANCH } | Select-Object -First 1
-              if ($null -ne $conflictingBranch) {
-                Invoke-RestMethod -Method Post -Uri 'https://sonarcloud.io/api/project_branches/delete' -Headers $headers -ContentType 'application/x-www-form-urlencoded' -Body @{ project = $env:SONAR_PROJECT_KEY; branch = $env:GITHUB_DEFAULT_BRANCH } | Out-Null
-              }
-              Invoke-RestMethod -Method Post -Uri 'https://sonarcloud.io/api/project_branches/rename' -Headers $headers -ContentType 'application/x-www-form-urlencoded' -Body @{ project = $env:SONAR_PROJECT_KEY; name = $env:GITHUB_DEFAULT_BRANCH } | Out-Null
-            }
-            Invoke-RestMethod -Method Post -Uri 'https://sonarcloud.io/api/new_code_periods/set' -Headers $headers -ContentType 'application/x-www-form-urlencoded' -Body @{ project = $env:SONAR_PROJECT_KEY; type = 'NUMBER_OF_DAYS'; value = '30' } | Out-Null
-          }
-          catch {
-            Write-Warning "SonarCloud project setting alignment skipped: $($_.Exception.Message)"
-          }
+          $argsList = @(
+            "/k:$env:SONAR_PROJECT_KEY"
+            "/o:$env:SONAR_ORGANIZATION"
+            "/v:$env:SONAR_PROJECT_VERSION"
+            "/d:sonar.token=$env:SONAR_TOKEN"
+            "/d:sonar.projectBaseDir=$PWD"
+            "/d:sonar.scm.provider=git"
+            "/d:sonar.sourceEncoding=UTF-8"
+            "/d:sonar.qualitygate.wait=true"
+            "/d:sonar.qualitygate.timeout=300"
+            "/d:sonar.cs.vscoveragexml.reportsPaths=$env:RUNNER_TEMP/TestResults/coverage.xml"
+            "/d:sonar.cs.vstest.reportsPaths=$env:RUNNER_TEMP/TestResults/*.trx"
+            "/d:sonar.exclusions=**/bin/**,**/obj/**,**/TestResults/**,**/*.png,**/*.ico"
+            "/d:sonar.coverage.exclusions=**/tests/**"
+            "/d:sonar.cpd.exclusions=**/tests/**"
+          )
+          & "$env:RUNNER_TEMP/tools/dotnet-sonarscanner.exe" begin @argsList
 
-      - name: Restore
+      - name: Build all targets and collect test coverage
         shell: pwsh
-        run: dotnet restore src/Generators/tests/Dreamine.MVVM.Generators.Tests/Dreamine.MVVM.Generators.Tests.csproj
+        working-directory: ${{ env.LIBRARY }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $results = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/TestResults"
+          $tests = "tests/$env:PACKAGE_ID.Tests/$env:PACKAGE_ID.Tests.csproj"
+          dotnet build "$env:PACKAGE_ID.csproj" -c Release -m:1 --no-restore -p:GeneratePackageOnBuild=false
+          dotnet build $tests -c Release -m:1 --no-restore -p:GeneratePackageOnBuild=false
+          $testCommand = "dotnet test $tests --no-build -c Release --results-directory $results --logger trx"
+          & "$env:RUNNER_TEMP/tools/dotnet-coverage.exe" collect $testCommand -f xml -o "$results/coverage.xml"
+          $reports = @(Get-ChildItem -Path $results -Filter '*.trx')
+          if (!$reports.Count -or !(Test-Path "$results/coverage.xml")) { throw 'Missing test artifacts.' }
+          foreach ($report in $reports) {
+            $trx = [xml](Get-Content $report.FullName -Raw)
+            $count = $trx.TestRun.ResultSummary.Counters
+            if (!$count -or [int]$count.passed -eq 0 -or $count.passed -ne $count.total) { throw 'Incomplete test run.' }
+          }
 
-      - name: Begin Sonar analysis
-        if: env.SONAR_TOKEN != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-        shell: pwsh
-        run: >
-          dotnet sonarscanner begin
-          /k:"$env:SONAR_PROJECT_KEY"
-          /o:"$env:SONAR_ORGANIZATION"
-          /v:"$env:SONAR_PROJECT_VERSION"
-          /d:sonar.token="$env:SONAR_TOKEN"
-          /d:sonar.projectBaseDir="${{ github.workspace }}\src\Generators"
-          /d:sonar.scm.provider=git
-          /d:sonar.sourceEncoding=UTF-8
-          /d:sonar.cs.vscoveragexml.reportsPaths="$env:RUNNER_TEMP\TestResults\coverage.xml"
-          /d:sonar.cs.vstest.reportsPaths="$env:RUNNER_TEMP\TestResults\**\*.trx"
-          /d:sonar.exclusions="**/bin/**,**/obj/**,**/TestResults/**,**/*.png,**/*.ico"
-          /d:sonar.coverage.exclusions="**/tests/**"
-          /d:sonar.cpd.exclusions="**/tests/**"
-
-      - name: Build and test
+      - name: Verify SonarCloud Quality Gate
+        if: env.HAS_SONAR == 'true'
+        working-directory: ${{ env.LIBRARY }}
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         shell: pwsh
         run: |
-          $project = 'src/Generators/tests/Dreamine.MVVM.Generators.Tests/Dreamine.MVVM.Generators.Tests.csproj'
-          if ($env:SONAR_TOKEN -ne '' -and ('${{ github.event_name }}' -ne 'pull_request' -or '${{ github.event.pull_request.head.repo.full_name }}' -eq '${{ github.repository }}')) {
-            $testCommand = "dotnet test $project --no-restore --configuration Release -m:1 --results-directory $env:RUNNER_TEMP\TestResults --logger `"trx;LogFileName=tests.trx`""
-            dotnet-coverage collect $testCommand -f xml -o "$env:RUNNER_TEMP\TestResults\coverage.xml"
-          }
-          else {
-            dotnet test $project --no-restore --configuration Release -m:1 --results-directory "$env:RUNNER_TEMP\TestResults" --logger "trx;LogFileName=tests.trx"
-          }
+          & "$env:RUNNER_TEMP/tools/dotnet-sonarscanner.exe" end "/d:sonar.token=$env:SONAR_TOKEN"
 
-      - name: Pack
+      - name: Verify API baseline, candidate contents and empty-cache installs
         shell: pwsh
-        run: dotnet pack src/Generators/Dreamine.MVVM.Generators.csproj --no-restore --configuration Release --output "$env:RUNNER_TEMP\packages"
+        run: |
+          $revision = git -C $env:LIBRARY rev-parse HEAD
+          if ($LASTEXITCODE -or $revision -cne $env:GITHUB_SHA) { throw 'Wrong source revision.' }
+          ./pipeline/.github/nuget/Pack-Candidate.ps1 -Source $env:LIBRARY -Folder candidate -Package $env:PACKAGE_ID -Version $env:PACKAGE_VERSION -Revision $revision
+          foreach ($sdk in 8, 9, 10) {
+            ./pipeline/.github/nuget/Test-Consumer.ps1 -Package $env:PACKAGE_ID -Version $env:PACKAGE_VERSION -Sdk $sdk -Feed candidate -Work "$env:RUNNER_TEMP/consume-$sdk"
+          }
+          Get-ChildItem candidate -File | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize
 
-      - name: End Sonar analysis
-        if: success() && env.SONAR_TOKEN != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-        shell: pwsh
-        run: dotnet sonarscanner end /d:sonar.token="$env:SONAR_TOKEN"
+      - name: Retain test and package diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: validation-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/TestResults/*.trx
+            ${{ runner.temp }}/TestResults/coverage.xml
+            candidate/*.nupkg
+            candidate/*.snupkg
+          retention-days: 14
+          if-no-files-found: warn

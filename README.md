@@ -4,7 +4,7 @@
 \details Describes the package purpose, installation, architecture role, supported generators, constraints, and usage examples based on the current codebase.
 \author Dreamine
 \date 2026-04-20
-\version 1.0.13
+\version 1.1.0
 -->
 
 # Dreamine.MVVM.Generators
@@ -18,10 +18,10 @@
 ![Roslyn](https://img.shields.io/badge/Roslyn-Incremental%20Generators-512BD4)
 [![NuGet](https://img.shields.io/nuget/v/Dreamine.MVVM.Generators.svg)](https://www.nuget.org/packages/Dreamine.MVVM.Generators)
 [![NuGet Downloads](https://img.shields.io/nuget/dt/Dreamine.MVVM.Generators.svg)](https://www.nuget.org/packages/Dreamine.MVVM.Generators)
-[![Docs](https://img.shields.io/badge/Docs-dreamine.kr-38BDF8)](https://dreamine.kr)
-[![Guide](https://img.shields.io/badge/Guide-dreamine.kr-38BDF8)](https://dreamine.kr)
-[![Playground](https://img.shields.io/badge/Playground-dreamine.kr-7C3AED)](https://dreamine.kr)
-[![Book](https://img.shields.io/badge/Book-Practical%20MVVM%20Architecture-black)](https://dreamine.kr)
+[![Docs](https://img.shields.io/badge/Docs-dreamine.kr-38BDF8)](https://dreamine.kr/libraries?lang=en)
+[![Guide](https://img.shields.io/badge/Guide-dreamine.kr-38BDF8)](https://dreamine.kr/guide?lang=en)
+[![Playground](https://img.shields.io/badge/Playground-dreamine.kr-7C3AED)](https://dreamine.kr/playground?lang=en)
+[![Book](https://img.shields.io/badge/Book-MVVM%20Architecture-black)](https://bookk.co.kr/bookStore/69c0f1b41461ec1ae849a0f6)
 
 **Dreamine.MVVM.Generators** is a **Roslyn incremental source generator package** used by the Dreamine MVVM ecosystem.
 
@@ -40,6 +40,47 @@ The goal of this package is to reduce repetitive code while keeping generation r
 [➡️ 한국어 문서 보기](./README_KO.md)
 
 ---
+
+## Install 1.1.0 and try it
+
+This branch targets netstandard2.0. The analyzer is loaded by the compiler in SDK 8, 9 or 10. Keep it out of player plug-ins.
+
+Check that your configured source contains the version below. Before publication, use a local feed containing the build. The NuGet badge links to the published versions.
+
+```sh
+dotnet add package Dreamine.MVVM.Generators --version 1.1.0
+dotnet add package Dreamine.MVVM.Attributes --version 1.0.7
+dotnet add package Dreamine.MVVM.ViewModels --version 1.1.0
+```
+
+### Example
+
+```csharp
+using Dreamine.MVVM.Attributes;
+using Dreamine.MVVM.ViewModels;
+
+internal partial class OrderModel : ViewModelBase
+{
+    [DreamineProperty] private int _quantity;
+}
+```
+
+```mermaid
+flowchart LR
+    Application --> Attributes
+    Compiler --> Generators
+    Application --> ViewModels
+```
+
+### Upgrade and release notes
+
+The analyzer runs in the SDK compiler. It preserves partial type accessibility and gives nested declarations distinct hint names. Use a normal SDK project to produce assemblies for a Unity import.
+
+No public member was removed. Check the following when migrating.
+
+### Troubleshooting
+
+For CS9057, check the resolved analyzer and the compiler version. Rebuild after upgrading. Include Attributes 1.0.7 and ViewModels 1.1.0 for this example. Keep the analyzer private to the consuming project.
 
 ## What this package does
 
@@ -90,7 +131,7 @@ dotnet add package Dreamine.MVVM.Generators
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Dreamine.MVVM.Generators" Version="1.0.6" />
+  <PackageReference Include="Dreamine.MVVM.Generators" Version="1.1.0" />
 </ItemGroup>
 ```
 
@@ -270,9 +311,9 @@ public partial class MainViewModel
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Dreamine.MVVM.Attributes" Version="1.0.6" />
-  <PackageReference Include="Dreamine.MVVM.Core" Version="1.0.9" />
-  <PackageReference Include="Dreamine.MVVM.Generators" Version="1.0.11" PrivateAssets="all" OutputItemType="Analyzer" />
+  <PackageReference Include="Dreamine.MVVM.Attributes" Version="1.0.7" />
+  <PackageReference Include="Dreamine.MVVM.Core" Version="1.1.0" />
+  <PackageReference Include="Dreamine.MVVM.Generators" Version="1.1.0" PrivateAssets="all" OutputItemType="Analyzer" />
 </ItemGroup>
 ```
 

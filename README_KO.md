@@ -4,7 +4,7 @@
 \details 현재 코드 기준의 패키지 목적, 설치 방법, 아키텍처 역할, 지원 Generator, 제약 사항, 사용 예제를 설명합니다.
 \author Dreamine
 \date 2026-04-20
-\version 1.0.13
+\version 1.1.0
 -->
 
 # Dreamine.MVVM.Generators
@@ -18,10 +18,10 @@
 ![Roslyn](https://img.shields.io/badge/Roslyn-Incremental%20Generators-512BD4)
 [![NuGet](https://img.shields.io/nuget/v/Dreamine.MVVM.Generators.svg)](https://www.nuget.org/packages/Dreamine.MVVM.Generators)
 [![NuGet Downloads](https://img.shields.io/nuget/dt/Dreamine.MVVM.Generators.svg)](https://www.nuget.org/packages/Dreamine.MVVM.Generators)
-[![Docs](https://img.shields.io/badge/Docs-dreamine.kr-38BDF8)](https://dreamine.kr)
-[![Guide](https://img.shields.io/badge/Guide-dreamine.kr-38BDF8)](https://dreamine.kr)
-[![Playground](https://img.shields.io/badge/Playground-dreamine.kr-7C3AED)](https://dreamine.kr)
-[![Book](https://img.shields.io/badge/Book-Practical%20MVVM%20Architecture-black)](https://dreamine.kr)
+[![Docs](https://img.shields.io/badge/Docs-dreamine.kr-38BDF8)](https://dreamine.kr/libraries)
+[![Guide](https://img.shields.io/badge/Guide-dreamine.kr-38BDF8)](https://dreamine.kr/guide)
+[![Playground](https://img.shields.io/badge/Playground-dreamine.kr-7C3AED)](https://dreamine.kr/playground)
+[![Book](https://img.shields.io/badge/%EB%8F%84%EC%84%9C-%EB%AC%B4%EB%84%88%EC%A7%80%EC%A7%80_%EC%95%8A%EB%8A%94_%EA%B5%AC%EC%A1%B0%EB%A5%BC_%EB%A7%8C%EB%93%9C%EB%8A%94_%EB%B2%95-black)](https://bookk.co.kr/bookStore/69c0f1b41461ec1ae849a0f6)
 
 **Dreamine.MVVM.Generators**는 Dreamine MVVM 생태계에서 사용하는 **Roslyn 증분 소스 제너레이터 패키지**입니다.
 
@@ -40,6 +40,47 @@
 [➡️ English Documentation](./README.md)
 
 ---
+
+## 1.1.0 설치 및 빠른 시작
+
+이 브랜치의 대상은 netstandard2.0입니다. 분석기는 SDK 8·9·10 컴파일러가 로드합니다. 플레이어 플러그인에는 넣지 마세요.
+
+패키지 원본에서 아래 버전이 제공되는지 먼저 확인하세요. 공개 전에는 해당 버전을 포함한 로컬 피드를 사용합니다. 공개 버전은 상단 NuGet 배지에서 확인할 수 있습니다.
+
+```sh
+dotnet add package Dreamine.MVVM.Generators --version 1.1.0
+dotnet add package Dreamine.MVVM.Attributes --version 1.0.7
+dotnet add package Dreamine.MVVM.ViewModels --version 1.1.0
+```
+
+### 예제
+
+```csharp
+using Dreamine.MVVM.Attributes;
+using Dreamine.MVVM.ViewModels;
+
+internal partial class OrderModel : ViewModelBase
+{
+    [DreamineProperty] private int _quantity;
+}
+```
+
+```mermaid
+flowchart LR
+    Application --> Attributes
+    Compiler --> Generators
+    Application --> ViewModels
+```
+
+### 업그레이드와 변경 사항
+
+분석기는 SDK 컴파일러에서 실행합니다. 부분 타입의 접근성을 보존하고 중첩 선언의 생성 파일 이름을 구분합니다. Unity에 가져올 DLL은 SDK 프로젝트에서 미리 빌드합니다.
+
+기존 공개 멤버를 제거하지 않았습니다. 이전 버전에서 올릴 때 아래 사항을 확인하세요.
+
+### 문제 해결
+
+CS9057이 발생하면 선택된 분석기와 컴파일러 버전을 확인하고 업그레이드 후 다시 빌드하세요. 아래 예제는 Attributes 1.0.7과 ViewModels 1.1.0을 사용합니다. 분석기는 사용하는 프로젝트에서만 참조합니다.
 
 ## 이 패키지가 하는 일
 
@@ -90,7 +131,7 @@ dotnet add package Dreamine.MVVM.Generators
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Dreamine.MVVM.Generators" Version="1.0.6" />
+  <PackageReference Include="Dreamine.MVVM.Generators" Version="1.1.0" />
 </ItemGroup>
 ```
 
@@ -270,9 +311,9 @@ public partial class MainViewModel
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Dreamine.MVVM.Attributes" Version="1.0.6" />
-  <PackageReference Include="Dreamine.MVVM.Core" Version="1.0.9" />
-  <PackageReference Include="Dreamine.MVVM.Generators" Version="1.0.11" PrivateAssets="all" OutputItemType="Analyzer" />
+  <PackageReference Include="Dreamine.MVVM.Attributes" Version="1.0.7" />
+  <PackageReference Include="Dreamine.MVVM.Core" Version="1.1.0" />
+  <PackageReference Include="Dreamine.MVVM.Generators" Version="1.1.0" PrivateAssets="all" OutputItemType="Analyzer" />
 </ItemGroup>
 ```
 

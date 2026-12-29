@@ -2,7 +2,7 @@
 
 	<PropertyGroup>
 		<TargetFramework>netstandard2.0</TargetFramework>
-		<LangVersion>latest</LangVersion>
+		<LangVersion>12.0</LangVersion>
 		<Nullable>enable</Nullable>
 		<PlatformTarget>AnyCPU</PlatformTarget>
 
@@ -17,7 +17,12 @@
 		<EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
 
 		<PackageId>Dreamine.MVVM.Generators</PackageId>
-		<Version>1.0.13</Version>
+		<Version>1.1.0</Version>
+		<AssemblyVersion>1.0.13.0</AssemblyVersion>
+		<FileVersion>1.1.0.0</FileVersion>
+		<GenerateDocumentationFile>true</GenerateDocumentationFile>
+		<PublishRepositoryUrl>true</PublishRepositoryUrl>
+		<Deterministic>true</Deterministic>
 		<Authors>Dreamine Core Team</Authors>
 		<Company>Dreamine</Company>
 		<Description>Source generators for Dreamine MVVM commands, properties, and boilerplate reduction.</Description>
@@ -48,6 +53,7 @@
 
 	<ItemGroup>
 		<None Include="$(TargetDir)$(TargetName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" />
+		<None Include="$(TargetDir)$(TargetName).xml" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
 		<None Include="$(TargetDir)$(TargetName).pdb" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" Condition="Exists('$(TargetDir)$(TargetName).pdb')" />
 
 		<None Include="README.md" Pack="true" PackagePath="\" />

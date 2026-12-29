@@ -1,4 +1,4 @@
-﻿using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 using System.Collections.Immutable;
@@ -14,14 +14,20 @@ namespace Dreamine.MVVM.Generators
     [Generator]
     public sealed class DreamineEntryGenerator : IIncrementalGenerator
     {
+        private const string DiagnosticCategory = "Dreamine.MVVM.Generators";
         private const string EntryAttributeMetadataName = "Dreamine.MVVM.Attributes.DreamineEntryAttribute";
+        private static readonly DiagnosticDescriptor UnsupportedEntry = new(
+            "DMG004", "Unsupported entry declaration",
+            "Entry '{0}' must be a top-level, non-generic class without an OnStartup override",
+            DiagnosticCategory, DiagnosticSeverity.Error, true);
+
         private const string WpfApplicationMetadataName = "System.Windows.Application";
 
         private static readonly DiagnosticDescriptor EntryMustBePartialDescriptor = new(
             id: "DMG001",
             title: "Entry class must be partial",
             messageFormat: "Class '{0}' marked with [DreamineEntry] must be declared partial",
-            category: "Dreamine.MVVM.Generators",
+            category: DiagnosticCategory,
             defaultSeverity: DiagnosticSeverity.Error,
             isEnabledByDefault: true);
 
@@ -29,7 +35,7 @@ namespace Dreamine.MVVM.Generators
             id: "DMG002",
             title: "Entry class must inherit Application",
             messageFormat: "Class '{0}' marked with [DreamineEntry] must inherit System.Windows.Application",
-            category: "Dreamine.MVVM.Generators",
+            category: DiagnosticCategory,
             defaultSeverity: DiagnosticSeverity.Error,
             isEnabledByDefault: true);
 
@@ -37,7 +43,7 @@ namespace Dreamine.MVVM.Generators
             id: "DMG003",
             title: "Only one entry class is allowed",
             messageFormat: "Only one valid [DreamineEntry] class is allowed but '{0}' is also marked as an entry",
-            category: "Dreamine.MVVM.Generators",
+            category: DiagnosticCategory,
             defaultSeverity: DiagnosticSeverity.Error,
             isEnabledByDefault: true);
 
@@ -47,84 +53,21 @@ namespace Dreamine.MVVM.Generators
         /// <param name="context">생성기 초기화 컨텍스트입니다.</param>
         public void Initialize(IncrementalGeneratorInitializationContext context)
         {
-            IncrementalValueProvider<INamedTypeSymbol?> entryAttributeSymbolProvider =
-                context.CompilationProvider.Select(
-                    static (compilation, _) => compilation.GetTypeByMetadataName(EntryAttributeMetadataName));
-
-            IncrementalValueProvider<INamedTypeSymbol?> applicationSymbolProvider =
-                context.CompilationProvider.Select(
-                    static (compilation, _) => compilation.GetTypeByMetadataName(WpfApplicationMetadataName));
-
-            IncrementalValueProvider<(INamedTypeSymbol? EntryAttributeSymbol, INamedTypeSymbol? ApplicationSymbol)> symbolsProvider =
-                entryAttributeSymbolProvider.Combine(applicationSymbolProvider);
-
-            IncrementalValueProvider<ImmutableArray<EntryCandidateModel>> candidateProvider =
-                context.SyntaxProvider
-                    .CreateSyntaxProvider(
-                        predicate: static (node, _) => IsCandidateSyntax(node),
-                        transform: static (syntaxContext, _) => syntaxContext)
-                    .Combine(symbolsProvider)
-                    .Select(static (pair, _) => TryCreateCandidate(pair.Left, pair.Right.EntryAttributeSymbol, pair.Right.ApplicationSymbol))
-                    .Where(static candidate => candidate is not null)
-                    .Select(static (candidate, _) => candidate!)
-                    .Collect();
-
-            context.RegisterSourceOutput(candidateProvider, static (sourceProductionContext, candidates) =>
-            {
-                Emit(sourceProductionContext, candidates);
-            });
+            var candidates = context.SyntaxProvider.ForAttributeWithMetadataName(
+                    EntryAttributeMetadataName,
+                    static (node, _) => node is ClassDeclarationSyntax,
+                    static (syntax, token) => TryCreateCandidate(syntax, token))
+                .Collect();
+            context.RegisterSourceOutput(candidates, static (production, entries) => Emit(production, entries));
         }
 
-        /// <summary>
-        /// 엔트리 후보가 될 수 있는 구문인지 확인합니다.
-        /// </summary>
-        /// <param name="node">검사할 구문 노드입니다.</param>
-        /// <returns>후보가 될 수 있으면 <see langword="true"/>이고, 아니면 <see langword="false"/>입니다.</returns>
-        private static bool IsCandidateSyntax(SyntaxNode node)
+        private static EntryCandidateModel TryCreateCandidate(
+            GeneratorAttributeSyntaxContext context, System.Threading.CancellationToken token)
         {
-            return node is ClassDeclarationSyntax classDeclaration &&
-                   classDeclaration.AttributeLists.Count > 0;
-        }
-
-        /// <summary>
-        /// 구문/시맨틱 정보를 기반으로 엔트리 후보 모델을 생성합니다.
-        /// </summary>
-        /// <param name="context">구문 분석 컨텍스트입니다.</param>
-        /// <param name="entryAttributeSymbol"><c>DreamineEntryAttribute</c> 심볼입니다.</param>
-        /// <param name="applicationSymbol">WPF <c>Application</c> 심볼입니다.</param>
-        /// <returns>
-        /// 엔트리 후보이면 <see cref="EntryCandidateModel"/>를 반환하고,
-        /// 아니면 <see langword="null"/>을 반환합니다.
-        /// </returns>
-        private static EntryCandidateModel? TryCreateCandidate(
-            GeneratorSyntaxContext context,
-            INamedTypeSymbol? entryAttributeSymbol,
-            INamedTypeSymbol? applicationSymbol)
-        {
-            if (entryAttributeSymbol is null || applicationSymbol is null)
-            {
-                return null;
-            }
-
-            if (context.Node is not ClassDeclarationSyntax classDeclaration)
-            {
-                return null;
-            }
-
-            if (context.SemanticModel.GetDeclaredSymbol(classDeclaration) is not INamedTypeSymbol classSymbol)
-            {
-                return null;
-            }
-
-            bool hasEntryAttribute = classSymbol
-                .GetAttributes()
-                .Any(attribute => SymbolEqualityComparer.Default.Equals(attribute.AttributeClass, entryAttributeSymbol));
-
-            if (!hasEntryAttribute)
-            {
-                return null;
-            }
-
+            token.ThrowIfCancellationRequested();
+            var classDeclaration = (ClassDeclarationSyntax)context.TargetNode;
+            var classSymbol = (INamedTypeSymbol)context.TargetSymbol;
+            var applicationSymbol = context.SemanticModel.Compilation.GetTypeByMetadataName(WpfApplicationMetadataName);
             string namespaceName = classSymbol.ContainingNamespace is { IsGlobalNamespace: false }
                 ? classSymbol.ContainingNamespace.ToDisplayString()
                 : string.Empty;
@@ -134,8 +77,8 @@ namespace Dreamine.MVVM.Generators
                 classDeclaration,
                 namespaceName,
                 classSymbol.Name,
-                IsPartial(classDeclaration),
-                InheritsFrom(classSymbol, applicationSymbol));
+                GeneratorShape.IsPartial(classSymbol, token),
+                applicationSymbol != null && InheritsFrom(classSymbol, applicationSymbol));
         }
 
         /// <summary>
@@ -194,22 +137,22 @@ namespace Dreamine.MVVM.Generators
             }
 
             EntryCandidateModel entryCandidate = validCandidates[0];
-            string source = BuildEntrySource(entryCandidate.Namespace, entryCandidate.ClassName);
+            var type = entryCandidate.ClassSymbol;
+            if (type.Arity != 0 || type.ContainingType != null ||
+                type.GetMembers("OnStartup").OfType<IMethodSymbol>().Any(m => m.Parameters.Length == 1 &&
+                    m.Parameters[0].Type.ToDisplayString() == "System.Windows.StartupEventArgs"))
+            {
+                context.ReportDiagnostic(Diagnostic.Create(UnsupportedEntry, entryCandidate.ClassDeclaration.Identifier.GetLocation(), type.Name));
+                return;
+            }
+            string source = BuildEntrySource(entryCandidate.Namespace, GeneratorShape.Escape(type.Name), GeneratorShape.Header(type));
 
             context.AddSource(
                 $"{entryCandidate.ClassName}.DreamineEntry.g.cs",
                 SourceText.From(source, Encoding.UTF8));
         }
 
-        /// <summary>
-        /// 클래스 선언이 partial인지 확인합니다.
-        /// </summary>
-        /// <param name="classDeclaration">검사할 클래스 선언입니다.</param>
-        /// <returns>partial이면 <see langword="true"/>이고, 아니면 <see langword="false"/>입니다.</returns>
-        private static bool IsPartial(ClassDeclarationSyntax classDeclaration)
-        {
-            return classDeclaration.Modifiers.Any(static modifier => modifier.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.PartialKeyword));
-        }
+
 
         /// <summary>
         /// 대상 클래스가 지정한 기반 타입을 상속하는지 확인합니다.
@@ -238,9 +181,10 @@ namespace Dreamine.MVVM.Generators
         /// 엔트리 부트스트랩 소스 코드를 생성합니다.
         /// </summary>
         /// <param name="namespaceName">대상 네임스페이스입니다.</param>
+        /// <param name="header">접근 지정자와 형식을 보존한 선언입니다.</param>
         /// <param name="className">대상 클래스 이름입니다.</param>
         /// <returns>생성된 C# 소스 코드 문자열입니다.</returns>
-        private static string BuildEntrySource(string namespaceName, string className)
+        private static string BuildEntrySource(string namespaceName, string className, string header)
         {
             string namespaceBlockStart = string.IsNullOrWhiteSpace(namespaceName)
                 ? string.Empty
@@ -257,7 +201,7 @@ using System.Windows;
 using Dreamine.MVVM.Wpf;
 
 {{namespaceBlockStart}}
-    public partial class {{className}}
+    {{header}}
     {
         /// <summary>
         /// 애플리케이션 시작 시 Dreamine 부트스트랩을 수행합니다.

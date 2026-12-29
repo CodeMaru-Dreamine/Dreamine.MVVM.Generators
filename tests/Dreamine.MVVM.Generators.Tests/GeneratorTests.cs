@@ -9,6 +9,42 @@ namespace Dreamine.MVVM.Generators.Tests;
 
 public sealed class GeneratorTests
 {
+    private static readonly string[] CommandNames = { "SaveCommand", "SendCommand", "CheckCommand" };
+
+    /// <summary>Both synchronous and async commands respect the current predicate on direct calls.</summary>
+    [Fact]
+    public void GeneratedCommandsRecheckEligibilityOnExecute()
+    {
+        const string source = """
+            using System.Threading.Tasks;
+            using Dreamine.MVVM.Attributes;
+            namespace Sample;
+            internal partial class EditViewModel
+            {
+                public bool Enabled { get; set; }
+                public int Calls { get; private set; }
+                private bool CanSave() => Enabled;
+                [DreamineCommand(CanExecute = nameof(CanSave))]
+                private void Save() => Calls++;
+                [DreamineCommand(CanExecute = nameof(CanSave))]
+                private Task Send() { Calls++; return Task.CompletedTask; }
+                [DreamineCommand(CanExecute = nameof(CanSave))]
+                private ValueTask Check() { Calls++; return ValueTask.CompletedTask; }
+            }
+            """;
+        var assembly = CompileGeneratedAssembly(source);
+        var type = GetRequiredType(assembly, "Sample.EditViewModel");
+        var vm = Activator.CreateInstance(type)!;
+        var commands = CommandNames
+            .Select(name => Assert.IsType<ICommand>(GetRequiredProperty(type, name).GetValue(vm), exactMatch: false))
+            .ToList();
+        Assert.All(commands, cmd => { Assert.False(cmd.CanExecute(null)); cmd.Execute(null); });
+        Assert.Equal(0, GetRequiredProperty(type, "Calls").GetValue(vm));
+        GetRequiredProperty(type, "Enabled").SetValue(vm, true);
+        Assert.All(commands, cmd => cmd.Execute(null));
+        Assert.Equal(3, GetRequiredProperty(type, "Calls").GetValue(vm));
+    }
+
     [Fact]
     public void Command_generates_direct_command_and_can_execute()
     {

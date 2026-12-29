@@ -1,9 +1,6 @@
 ﻿using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Text;
-using System;
 using System.Collections.Generic;
-using System.Collections.Immutable;
 using System.Linq;
 using System.Text;
 
@@ -27,28 +24,12 @@ namespace Dreamine.MVVM.Generators
         /// <param name="context">생성기 초기화 컨텍스트입니다.</param>
         public void Initialize(IncrementalGeneratorInitializationContext context)
         {
-            IncrementalValueProvider<AttributeSymbolSet> attributeSymbolsProvider =
-                context.CompilationProvider.Select(
-                    static (compilation, _) => new AttributeSymbolSet(
-                        compilation.GetTypeByMetadataName(ModelAttributeMetadataName),
-                        compilation.GetTypeByMetadataName(EventAttributeMetadataName),
-                        compilation.GetTypeByMetadataName(PropertyAttributeMetadataName)));
-
-            IncrementalValueProvider<ImmutableArray<AutoWiringCandidate>> candidatesProvider =
-                context.SyntaxProvider
-                    .CreateSyntaxProvider(
-                        predicate: static (node, _) => IsCandidateSyntax(node),
-                        transform: static (syntaxContext, _) => syntaxContext)
-                    .Combine(attributeSymbolsProvider)
-                    .Select(static (pair, _) => TryCreateCandidate(pair.Left, pair.Right))
-                    .Where(static candidate => candidate is not null)
-                    .Select(static (candidate, _) => candidate!)
-                    .Collect();
-
-            context.RegisterSourceOutput(candidatesProvider, static (sourceProductionContext, candidates) =>
-            {
-                Emit(sourceProductionContext, candidates);
-            });
+            var units = context.SyntaxProvider.CreateSyntaxProvider(
+                    static (node, _) => IsCandidateSyntax(node),
+                    static (syntax, token) => CreateOutput(syntax, token))
+                .Where(static unit => unit.HasValue)
+                .Select(static (unit, _) => unit!.Value);
+            GeneratedUnit.Register(context, units);
         }
 
         /// <summary>
@@ -76,91 +57,89 @@ namespace Dreamine.MVVM.Generators
             return fieldDeclaration.AttributeLists.Count > 0;
         }
 
-        /// <summary>
-        /// 구문/시맨틱 정보를 바탕으로 생성 대상 후보를 만듭니다.
-        /// </summary>
-        /// <param name="context">구문 분석 컨텍스트입니다.</param>
-        /// <param name="attributeSymbols">사용할 Attribute 심볼 집합입니다.</param>
-        /// <returns>유효한 후보이면 해당 모델을 반환하고, 아니면 <see langword="null"/>을 반환합니다.</returns>
-        private static AutoWiringCandidate? TryCreateCandidate(
-            GeneratorSyntaxContext context,
-            AttributeSymbolSet attributeSymbols)
+        private static DiagnosticDescriptor Rule(string id, string title, string message, DiagnosticSeverity severity = DiagnosticSeverity.Error) =>
+            new DiagnosticDescriptor(id, title, message, "Dreamine.MVVM.Generators", severity, isEnabledByDefault: true);
+
+        private static readonly DiagnosticDescriptor PartialRequired = Rule("DMW001", "Partial declaration required",
+            "Field '{0}' must be declared in a non-file-local partial class or struct");
+        private static readonly DiagnosticDescriptor UnsupportedField = Rule("DMW002", "Unsupported field",
+            "Field '{0}' must be an instance field compatible with the generated accessor");
+        private static readonly DiagnosticDescriptor InvalidName = Rule("DMW003", "Invalid property name",
+            "Field '{0}' must specify a valid property identifier");
+        private static readonly DiagnosticDescriptor NameConflict = Rule("DMW004", "Property name conflict",
+            "The property name derived from '{0}' conflicts with an existing or generated member");
+        private static readonly DiagnosticDescriptor Ambiguous = Rule("DMW005", "Conflicting field attributes",
+            "Field '{0}' must declare exactly one Dreamine property, model or event attribute");
+        private static readonly DiagnosticDescriptor Nested = Rule("DMW006", "Nested fields are not generated",
+            "Move '{0}' into a top-level partial type or declare its property explicitly", DiagnosticSeverity.Warning);
+
+        private static GeneratedUnit? CreateOutput(GeneratorSyntaxContext context, System.Threading.CancellationToken token)
         {
-            if (attributeSymbols.IsIncomplete)
+            token.ThrowIfCancellationRequested();
+            var syntax = (VariableDeclaratorSyntax)context.Node;
+            if (context.SemanticModel.GetDeclaredSymbol(syntax, token) is not IFieldSymbol field)
             {
                 return null;
             }
 
-            if (context.Node is not VariableDeclaratorSyntax variable)
+            var compilation = context.SemanticModel.Compilation;
+            var symbols = new AttributeSymbolSet(
+                compilation.GetTypeByMetadataName(ModelAttributeMetadataName),
+                compilation.GetTypeByMetadataName(EventAttributeMetadataName),
+                compilation.GetTypeByMetadataName(PropertyAttributeMetadataName));
+            var kind = GetCandidateKind(field, symbols, out var attribute);
+            if (kind is null || attribute is null)
             {
                 return null;
             }
 
-            if (context.SemanticModel.GetDeclaredSymbol(variable) is not IFieldSymbol fieldSymbol)
+            var name = ResolveGeneratedPropertyName(field.Name, GetConfiguredPropertyName(attribute));
+            var issue = Validate(field, kind.Value, name, symbols, compilation, token);
+            if (issue is not null)
             {
-                return null;
+                return new GeneratedUnit(Diagnostic.Create(issue, syntax.Identifier.GetLocation(), field.Name));
             }
 
-            if (fieldSymbol.ContainingType is null)
-            {
-                return null;
-            }
-
-            // 1차 버전에서는 중첩 타입은 제외
-            if (fieldSymbol.ContainingType.ContainingType is not null)
-            {
-                return null;
-            }
-
-            AttributeData? matchedAttribute;
-            CandidateKind? kind = GetCandidateKind(fieldSymbol, attributeSymbols, out matchedAttribute);
-            if (kind is null || matchedAttribute is null)
-            {
-                return null;
-            }
-
-            string? configuredPropertyName = GetConfiguredPropertyName(matchedAttribute);
-            string? generatedPropertyName = ResolveGeneratedPropertyName(fieldSymbol.Name, configuredPropertyName);
-
-            if (string.IsNullOrWhiteSpace(generatedPropertyName))
-            {
-                return null;
-            }
-
-            return new AutoWiringCandidate(
-                fieldSymbol,
-                fieldSymbol.ContainingType,
-                kind.Value,
-                generatedPropertyName!);
+            var candidate = new AutoWiringCandidate(field, field.ContainingType, kind.Value, name!);
+            return new GeneratedUnit(BuildFileName(candidate), BuildSource(candidate));
         }
 
-        /// <summary>
-        /// 수집된 후보를 기반으로 소스를 생성합니다.
-        /// </summary>
-        /// <param name="context">소스 출력 컨텍스트입니다.</param>
-        /// <param name="candidates">수집된 후보 목록입니다.</param>
-        private static void Emit(
-            SourceProductionContext context,
-            ImmutableArray<AutoWiringCandidate> candidates)
+        private static DiagnosticDescriptor? Validate(IFieldSymbol field, CandidateKind kind, string? name,
+            AttributeSymbolSet symbols, Compilation compilation, System.Threading.CancellationToken token)
         {
-            if (candidates.IsDefaultOrEmpty)
-            {
-                return;
-            }
-
-            foreach (AutoWiringCandidate candidate in candidates)
-            {
-                if (HasConflictingMember(candidate.ContainingType, candidate.GeneratedPropertyName))
-                {
-                    continue;
-                }
-
-                string source = BuildSource(candidate);
-                string fileName = BuildFileName(candidate);
-
-                context.AddSource(fileName, SourceText.From(source, Encoding.UTF8));
-            }
+            var type = field.ContainingType;
+            if (type.ContainingType is not null) return Nested;
+            if (!GeneratorShape.IsPartial(type, token) || type.TypeKind is not (TypeKind.Class or TypeKind.Struct))
+                return PartialRequired;
+            if (field.IsStatic || field.IsConst || field.IsFixedSizeBuffer ||
+                (kind == CandidateKind.Property && (field.IsReadOnly || field.Type.IsRefLikeType || field.IsVolatile)))
+                return UnsupportedField;
+            if (name is null || !GeneratorShape.Identifier(name)) return InvalidName;
+            if (field.GetAttributes().Count(a => symbols.Matches(a.AttributeClass)) != 1) return Ambiguous;
+            if (type.Name == name || type.GetMembers(name).Length != 0 ||
+                IsGeneratedElsewhere(type, field, name, symbols, compilation, token))
+                return NameConflict;
+            return null;
         }
+
+        private static bool IsGeneratedElsewhere(INamedTypeSymbol type, IFieldSymbol field, string name,
+            AttributeSymbolSet symbols, Compilation compilation, System.Threading.CancellationToken token)
+        {
+            var command = compilation.GetTypeByMetadataName("Dreamine.MVVM.Attributes.DreamineCommandAttribute");
+            foreach (var member in type.GetMembers())
+            {
+                token.ThrowIfCancellationRequested();
+                if (member is IFieldSymbol other && !SymbolEqualityComparer.Default.Equals(other, field) &&
+                    GetCandidateKind(other, symbols, out var attribute) != null && attribute != null &&
+                    ResolveGeneratedPropertyName(other.Name, GetConfiguredPropertyName(attribute)) == name)
+                    return true;
+                if (member is IMethodSymbol method && command != null &&
+                    DreamineCommandSourceGenerator.Claims(method, command, name))
+                    return true;
+            }
+            return false;
+        }
+
 
         /// <summary>
         /// 필드에 적용된 Attribute 종류를 판별합니다.
@@ -259,16 +238,7 @@ namespace Dreamine.MVVM.Generators
             return char.ToUpperInvariant(normalized[0]) + normalized.Substring(1);
         }
 
-        /// <summary>
-        /// 이미 같은 이름의 멤버가 존재하는지 확인합니다.
-        /// </summary>
-        /// <param name="typeSymbol">검사 대상 타입입니다.</param>
-        /// <param name="memberName">확인할 멤버 이름입니다.</param>
-        /// <returns>같은 이름의 멤버가 있으면 <see langword="true"/>이고, 아니면 <see langword="false"/>입니다.</returns>
-        private static bool HasConflictingMember(INamedTypeSymbol typeSymbol, string memberName)
-        {
-            return typeSymbol.GetMembers(memberName).Length > 0;
-        }
+
 
         /// <summary>
         /// 생성 파일 이름을 만듭니다.
@@ -297,15 +267,16 @@ namespace Dreamine.MVVM.Generators
                 ? string.Empty
                 : candidate.ContainingType.ContainingNamespace.ToDisplayString();
 
-            string className = candidate.ContainingType.Name;
-            string typeName = candidate.FieldSymbol.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-            string fieldName = candidate.FieldSymbol.Name;
-            string propertyName = candidate.GeneratedPropertyName;
+            bool nullable = candidate.Kind == CandidateKind.Property || candidate.FieldSymbol.IsReadOnly;
+            var format = nullable ? SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(
+                SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier) : SymbolDisplayFormat.FullyQualifiedFormat;
+            string typeName = candidate.FieldSymbol.Type.ToDisplayString(format);
+            string fieldName = candidate.FieldSymbol.Name == "value" ? "this.value" : GeneratorShape.Escape(candidate.FieldSymbol.Name);
+            string propertyName = GeneratorShape.Escape(candidate.GeneratedPropertyName);
 
             StringBuilder builder = new StringBuilder();
             builder.AppendLine("// <auto-generated />");
             builder.AppendLine("#nullable enable");
-            builder.AppendLine("using Dreamine.MVVM.Core;");
 
             if (!string.IsNullOrWhiteSpace(namespaceName))
             {
@@ -313,7 +284,7 @@ namespace Dreamine.MVVM.Generators
                 builder.AppendLine("{");
             }
 
-            builder.AppendLine("    public partial class " + className);
+            builder.AppendLine("    " + GeneratorShape.Header(candidate.ContainingType));
             builder.AppendLine("    {");
 
             AppendPropertyCode(builder, candidate.Kind, candidate.FieldSymbol, typeName, fieldName, propertyName);
@@ -375,7 +346,7 @@ namespace Dreamine.MVVM.Generators
                         typeName,
                         fieldName,
                         propertyName,
-                        "DMContainer.Resolve<" + typeName + ">()");
+                        "global::Dreamine.MVVM.Core.DMContainer.Resolve<" + typeName + ">()");
                     break;
             }
         }
@@ -477,18 +448,10 @@ namespace Dreamine.MVVM.Generators
             /// </summary>
             public INamedTypeSymbol? PropertyAttribute { get; }
 
-            /// <summary>
-            /// 필수 심볼이 모두 준비되었는지 여부를 가져옵니다.
-            /// </summary>
-            public bool IsIncomplete
-            {
-                get
-                {
-                    return ModelAttribute is null ||
-                           EventAttribute is null ||
-                           PropertyAttribute is null;
-                }
-            }
+            internal bool Matches(INamedTypeSymbol? type) => type != null &&
+                (SymbolEqualityComparer.Default.Equals(type, ModelAttribute) ||
+                 SymbolEqualityComparer.Default.Equals(type, EventAttribute) ||
+                 SymbolEqualityComparer.Default.Equals(type, PropertyAttribute));
         }
 
         /// <summary>
