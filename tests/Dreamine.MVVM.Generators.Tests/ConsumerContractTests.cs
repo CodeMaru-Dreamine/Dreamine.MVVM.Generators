@@ -205,6 +205,24 @@ public sealed class ConsumerContractTests
         Assert.Contains("Invoke, Permit", output);
     }
 
+    /// <summary>Events use the scope of their object only if the referenced Core supports it.</summary>
+    [Theory]
+    [InlineData("partial class", true, "DreamineObjectServices.Resolve<global::Hub>(this)")]
+    [InlineData("partial record", true, "DreamineObjectServices.Resolve<global::Hub>(this)")]
+    [InlineData("partial struct", true, "global::Dreamine.MVVM.Core.DMContainer.Resolve<global::Hub>()")]
+    [InlineData("partial class", false, "global::Dreamine.MVVM.Core.DMContainer.Resolve<global::Hub>()")]
+    public void EventFollowsTheScopeWhenCoreSupportsIt(string kind, bool supported, string expected)
+    {
+        string core = "namespace Dreamine.MVVM.Core { public static class DMContainer { public static T Resolve<T>() where T : class => null!; } }";
+        if (supported)
+        {
+            core += "namespace Dreamine.MVVM.Core.DependencyInjection { public static class DreamineObjectServices { public static T Resolve<T>(object owner) where T : class => null!; } }";
+        }
+
+        var result = Generate($"public class Hub {{ }} public {kind} Screen {{ [DreamineEvent] private Hub? _hub; }}", core);
+        Assert.Contains(expected, Assert.Single(result.GeneratedTrees).ToString());
+    }
+
     /// <summary>Read-only model and value-type event references must not be assigned by generated getters.</summary>
     [Fact]
     public void KeepsReferenceOwnershipForReadOnlyAndValueFields()

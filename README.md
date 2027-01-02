@@ -260,7 +260,7 @@ public partial class MainViewModel
   so the target type must provide `SetProperty`
 - `[DreamineModel]` and `[DreamineEvent]` currently **should not be used on readonly fields**
 - `DreamineModel` uses a `new T()` initialization path
-- `DreamineEvent` uses a `DMContainer.Resolve<T>()` initialization path
+- `DreamineEvent` uses the scope that created the object, or `DMContainer.Resolve<T>()` outside a scope. Versions of Core without scopes always use `DMContainer`
 - Generated code no longer forces inheritance from `ViewModelBase`
 
 ---

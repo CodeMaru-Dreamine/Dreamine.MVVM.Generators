@@ -19,6 +19,11 @@ namespace Dreamine.MVVM.Generators
         private const string PropertyAttributeMetadataName = "Dreamine.MVVM.Attributes.DreaminePropertyAttribute";
 
         /// <summary>
+        /// 객체가 속한 스코프에서 서비스를 해결하는 Core 타입의 메타데이터 이름입니다.
+        /// </summary>
+        private const string ObjectServicesMetadataName = "Dreamine.MVVM.Core.DependencyInjection.DreamineObjectServices";
+
+        /// <summary>
         /// 증분 생성기 파이프라인을 초기화합니다.
         /// </summary>
         /// <param name="context">생성기 초기화 컨텍스트입니다.</param>
@@ -100,7 +105,10 @@ namespace Dreamine.MVVM.Generators
                 return new GeneratedUnit(Diagnostic.Create(issue, syntax.Identifier.GetLocation(), field.Name));
             }
 
-            var candidate = new AutoWiringCandidate(field, field.ContainingType, kind.Value, name!);
+            // 이전 버전의 Core에는 이 타입이 없으므로 기존 코드를 생성합니다. 구조체는 스코프를 기억할 수 없습니다.
+            bool usesScope = field.ContainingType.IsReferenceType &&
+                compilation.GetTypeByMetadataName(ObjectServicesMetadataName) is not null;
+            var candidate = new AutoWiringCandidate(field, field.ContainingType, kind.Value, name!, usesScope);
             return new GeneratedUnit(BuildFileName(candidate), BuildSource(candidate));
         }
 
@@ -287,7 +295,7 @@ namespace Dreamine.MVVM.Generators
             builder.AppendLine("    " + GeneratorShape.Header(candidate.ContainingType));
             builder.AppendLine("    {");
 
-            AppendPropertyCode(builder, candidate.Kind, candidate.FieldSymbol, typeName, fieldName, propertyName);
+            AppendPropertyCode(builder, candidate, typeName, fieldName, propertyName);
 
             builder.AppendLine("    }");
 
@@ -303,20 +311,19 @@ namespace Dreamine.MVVM.Generators
         /// 종류에 맞는 프로퍼티 코드를 생성합니다.
         /// </summary>
         /// <param name="builder">대상 문자열 빌더입니다.</param>
-        /// <param name="kind">생성 대상 종류입니다.</param>
-        /// <param name="fieldSymbol">원본 필드 심볼입니다.</param>
+        /// <param name="candidate">생성 대상 정보입니다.</param>
         /// <param name="typeName">필드 타입 이름입니다.</param>
         /// <param name="fieldName">필드 이름입니다.</param>
         /// <param name="propertyName">생성할 프로퍼티 이름입니다.</param>
         private static void AppendPropertyCode(
             StringBuilder builder,
-            CandidateKind kind,
-            IFieldSymbol fieldSymbol,
+            AutoWiringCandidate candidate,
             string typeName,
             string fieldName,
             string propertyName)
         {
-            switch (kind)
+            IFieldSymbol fieldSymbol = candidate.FieldSymbol;
+            switch (candidate.Kind)
             {
                 case CandidateKind.Property:
                     builder.AppendLine("        /// <summary>");
@@ -346,7 +353,9 @@ namespace Dreamine.MVVM.Generators
                         typeName,
                         fieldName,
                         propertyName,
-                        "global::Dreamine.MVVM.Core.DMContainer.Resolve<" + typeName + ">()");
+                        candidate.UsesScope
+                            ? "global::" + ObjectServicesMetadataName + ".Resolve<" + typeName + ">(this)"
+                            : "global::Dreamine.MVVM.Core.DMContainer.Resolve<" + typeName + ">()");
                     break;
             }
         }
@@ -466,16 +475,19 @@ namespace Dreamine.MVVM.Generators
             /// <param name="containingType">필드를 포함하는 타입입니다.</param>
             /// <param name="kind">후보 종류입니다.</param>
             /// <param name="generatedPropertyName">생성할 프로퍼티 이름입니다.</param>
+            /// <param name="usesScope">객체가 속한 스코프에서 이벤트를 해결할지 여부입니다.</param>
             public AutoWiringCandidate(
                 IFieldSymbol fieldSymbol,
                 INamedTypeSymbol containingType,
                 CandidateKind kind,
-                string generatedPropertyName)
+                string generatedPropertyName,
+                bool usesScope)
             {
                 FieldSymbol = fieldSymbol;
                 ContainingType = containingType;
                 Kind = kind;
                 GeneratedPropertyName = generatedPropertyName;
+                UsesScope = usesScope;
             }
 
             /// <summary>
@@ -497,6 +509,11 @@ namespace Dreamine.MVVM.Generators
             /// 생성할 프로퍼티 이름을 가져옵니다.
             /// </summary>
             public string GeneratedPropertyName { get; }
+
+            /// <summary>
+            /// 객체가 속한 스코프에서 이벤트를 해결할지 여부를 가져옵니다.
+            /// </summary>
+            public bool UsesScope { get; }
         }
     }
 }
