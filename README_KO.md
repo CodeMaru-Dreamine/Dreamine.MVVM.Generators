@@ -260,7 +260,7 @@ public partial class MainViewModel
   즉 대상 타입에 `SetProperty`가 존재해야 함
 - `[DreamineModel]`, `[DreamineEvent]`는 현재 생성 정책상 **readonly 필드 사용을 권장하지 않음**
 - `DreamineModel`은 `new T()` 초기화 경로를 사용함
-- `DreamineEvent`는 `DMContainer.Resolve<T>()` 초기화 경로를 사용함
+- `DreamineEvent`는 객체를 만든 스코프를 사용하고, 스코프 밖에서는 `DMContainer.Resolve<T>()`를 사용함. 스코프가 없는 Core 버전에서는 항상 `DMContainer`를 사용함
 - 생성 코드에서 더 이상 `ViewModelBase` 상속을 강제하지 않음
 
 ---
